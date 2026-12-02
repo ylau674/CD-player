@@ -6,6 +6,64 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Defined the versioned C playback-source ABI (1.2) and Swift contract models,
+  with fake-backed format, timeline, lifecycle, cancellation and bounded-read
+  tests. See [the ABI description](docs/PLAYBACK_SOURCE_ABI.md).
+- Attach stable host-generated playback media IDs, replacement generations
+  and coarse media facts to optical metadata; provider matching and media
+  identification remain separate from sector I/O.
+- Play CDs through the playback-source contract. The CD provider receives the
+  verified table of contents and recovered audio from host services. Read
+  recovery, retry policy, drive speed, HDCD and error messages are unchanged.
+  A parity test checks the contract path against the previous reader on fake
+  discs.
+- Ship the CD provider as a C plug-in, `Contents/PlugIns/CDAudioProvider.bundle`.
+  The app loads it only after checking that its own signature seals it, and
+  refuses to play if it is missing or altered.
+- Optional playback extensions can be installed, enabled, disabled and removed
+  per user from CD Player › Manage Playback Extensions, outside the app
+  bundle. Manifests, ABI versions and duplicate IDs are validated before
+  installation, and changes take effect after restart.
+- Nonblank DVD and Blu-ray media are identified as possible SACD images in
+  drive detection. Play makes a bounded, read-only Master TOC probe. A
+  confirmed SACD plays only through an installed extension, which must
+  validate its stereo timeline before track navigation is enabled. ABI 1.2
+  carries the confirmed media facts, disc sector count and the host-selected
+  PCM rate: 88.2 kHz when the output supports it, otherwise 44.1 kHz.
+- Confirmed SACD media without an extension reports `EXTENSION REQUIRED`; a
+  DVD/Blu-ray candidate whose Master TOC does not confirm SACD reports
+  `NOT AUDIO CD`. Neither starts output negotiation or playback.
+- SACD data-sector medium errors are not retried by the app. A failed sector
+  range is remembered until the disc is ejected or replaced, so Play after
+  Stop does not wait on the same damaged area again.
+- Play reports "Restart CD Player to apply extension changes." while an
+  extension change awaits relaunch, and "CD Player cannot play this disc's
+  audio format." when the playback source refuses a disc.
+
+### Changed
+
+- User Pause retains the source-matched output rate and stream formats while
+  stopping rendering and reading. Stop, eject, output changes, end-of-disc
+  and Quit restore playback's changes; system sleep and the explicit
+  output-rate switch keep their existing behavior.
+- Playback totals now include the unread ring frame count at Pause/Stop/end
+  so live checks can measure read-ahead depth without logging in the callback.
+- The read-ahead buffer is a fixed 661,500 frames: 15 seconds at 44.1 kHz and
+  7.5 seconds at 88.2 kHz.
+
+### Security
+
+- The app now has `com.apple.security.cs.disable-library-validation` so its
+  signed plug-ins can load under the hardened runtime. In addition to the
+  bundled CD provider seal check, optional extensions must pass strict
+  signature verification. Release requires the same nonempty Team ID as the
+  app. Debug additionally permits explicitly approved ad-hoc development
+  packages, pins their code-directory hashes and requires new approval after
+  changes. Ad-hoc signatures do not authenticate publishers, and these checks
+  are not equivalent to kernel-enforced library validation.
+
 ## [1.4.1] - 2026-11-13
 
 ### Performance

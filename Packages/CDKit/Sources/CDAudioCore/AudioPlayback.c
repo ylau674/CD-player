@@ -54,6 +54,7 @@ struct CDPlayback {
     _Atomic uint64_t renderedFrames;
     _Atomic uint64_t underrunFrames;
     _Atomic uint64_t pcmChecksum;
+    bool pcmChecksumEnabled;
     _Atomic uint64_t concealedSectors;
     _Atomic bool unverified;
     hdcd_simple *hdcd;
@@ -88,6 +89,7 @@ struct CDPlayback {
     bool running;
     /* The selected output is configured and watched; immediate track changes keep it. */
     bool hasOutput;
+    bool paused;
     CDOutputTarget target;
     char targetUID[256];
     char outputName[256];
@@ -1688,6 +1690,15 @@ int cd_playback_set_hdcd_decode_enabled(CDPlayback *p, bool enabled, CDError *er
     return CD_OK;
 }
 
+int cd_playback_set_pcm_checksum_enabled(CDPlayback *p, bool enabled, CDError *error)
+{
+    if (!p) return fail(error, CD_INVALID_ARGUMENT, 0, "A playback engine is required");
+    if (p->producerStarted || p->running || p->ioProc || p->converter)
+        return fail(error, CD_INVALID_ARGUMENT, 0, "Stop playback before changing the PCM checksum setting");
+    p->pcmChecksumEnabled = enabled;
+    return CD_OK;
+}
+
 void cd_playback_render(CDPlayback *p, AudioBufferList *output)
 {
     if (!atomic_load_explicit(&p->outputEnabled, memory_order_acquire) ||
@@ -1722,14 +1733,15 @@ void cd_playback_render(CDPlayback *p, AudioBufferList *output)
         }
         atomic_store_explicit(&p->buffering, false, memory_order_release);
     }
+    bool checksumPCM = p->silentOutput || p->pcmChecksumEnabled;
     uint64_t checksum = atomic_load_explicit(&p->pcmChecksum, memory_order_relaxed);
     UInt32 outputChannels = 0;
     for (UInt32 i = 0; i < output->mNumberBuffers; ++i)
         outputChannels += output->mBuffers[i].mNumberChannels;
     CDRenderResult result = p->channelMapped && outputChannels > CD_PCM_CHANNELS
-        ? cd_ring_render_mapped(p->ring, output, p->silentOutput, checksum,
+        ? cd_ring_render_mapped(p->ring, output, checksumPCM, checksum,
                                 p->preferredLeftChannel, p->preferredRightChannel)
-        : cd_ring_render(p->ring, output, p->silentOutput, checksum);
+        : cd_ring_render(p->ring, output, checksumPCM, checksum);
     if (!result.validLayout) {
         atomic_store_explicit(&p->invalidOutput, true, memory_order_release);
         return;
@@ -1742,7 +1754,7 @@ void cd_playback_render(CDPlayback *p, AudioBufferList *output)
         return;
     }
     if (p->silentOutput) zero_output(output);
-    if (p->silentOutput && result.consumedFrames > 0) {
+    if (checksumPCM && result.consumedFrames > 0) {
         atomic_store_explicit(&p->pcmChecksum, result.pcmChecksum, memory_order_release);
     }
     atomic_fetch_add_explicit(&p->renderedFrames, result.consumedFrames, memory_order_relaxed);
@@ -2206,6 +2218,7 @@ CDPlayback *cd_playback_create_source_with_levels(CDPCMSource source, size_t buf
     atomic_init(&p->renderedFrames, 0);
     atomic_init(&p->underrunFrames, 0);
     atomic_init(&p->pcmChecksum, CD_PCM_CHECKSUM_INITIAL);
+    p->pcmChecksumEnabled = false;
     atomic_init(&p->concealedSectors, 0);
     atomic_init(&p->unverified, false);
     atomic_init(&p->hdcdStatus, p->hdcdKnownStatus);
@@ -2319,7 +2332,8 @@ static int check_read_progress(CDPlayback *p, const CDPlaybackSnapshot *snapshot
         p->waitStartedNanos = now;
         p->observedBufferingEpoch = epoch;
         p->observedProducedFrames = progress;
-    } else if (now - p->waitStartedNanos >= (uint64_t)CD_PLAYBACK_STALL_SECONDS * 1000000000u) {
+    } else if (!p->source.toleratesLongReadStalls &&
+               now - p->waitStartedNanos >= (uint64_t)CD_PLAYBACK_STALL_SECONDS * 1000000000u) {
         atomic_store_explicit(&p->readTimedOut, true, memory_order_release);
         cd_playback_request_stop(p);
         return fail(error, CD_READ_TIMEOUT, 0, "The PCM source made no read progress for 10 seconds while buffering.");
@@ -2343,6 +2357,7 @@ static int stop_playback(CDPlayback *p, CDPlaybackSnapshot *snapshot, bool befor
 {
     if (!p) return fail(error, CD_INVALID_ARGUMENT, 0, "A playback engine is required");
     int result = stop_workers(p, error);
+    p->paused = false;
     if (!p->producerStarted && !p->ioProc && !p->converter) {
         /* Nothing writes or renders until the next prepare claims the memory again. */
         cd_ring_release(p->ring);
@@ -2408,6 +2423,19 @@ static int stop_playback(CDPlayback *p, CDPlaybackSnapshot *snapshot, bool befor
     }
     p->hasOutput = false;
     p->device = kAudioObjectUnknown;
+    return result;
+}
+
+int cd_playback_pause(CDPlayback *p, CDPlaybackSnapshot *snapshot, CDError *error)
+{
+    if (!p) return fail(error, CD_INVALID_ARGUMENT, 0, "A playback engine is required");
+    int result = stop_workers(p, error);
+    if (!p->producerStarted && !p->ioProc && !p->converter) {
+        cd_ring_release(p->ring);
+        (void)cd_page_buffer_claim(&p->hdcdStartup, 0);
+    }
+    fill_snapshot(p, snapshot);
+    p->paused = true;
     return result;
 }
 
@@ -2603,6 +2631,26 @@ int cd_playback_start(CDPlayback *p, uint64_t startFrame, CDOutputTarget target,
         if (result != CD_OK) return result;
     }
 
+    if (p->hasOutput && p->paused) {
+        atomic_store_explicit(&p->configurationChanged, false, memory_order_release);
+        CDDeviceInfo selected;
+        result = choose_device(target, p->targetUID, sourceRate, &selected, NULL, error);
+        if (result != CD_OK) return failed_start(p, result, error);
+        bool needsReconfigure = selected.deviceID != p->device ||
+            (!p->converting && selected.sampleRate != sourceRate) ||
+            owned_by_another_process(selected.hogOwner) ||
+            selected.hasOutputDataSource != p->hasOutputDataSource ||
+            (p->hasOutputDataSource && selected.outputDataSource != p->outputDataSource);
+        if (!needsReconfigure && !p->converting) {
+            CDError formatError = {0};
+            needsReconfigure = validate_format(p, &formatError) != CD_OK;
+        }
+        if (needsReconfigure) {
+            result = cd_playback_stop(p, NULL, error);
+            if (result != CD_OK) return result;
+        }
+    }
+
     if (!p->hasOutput) {
         p->target = target;
         p->targetUID[0] = '\0';
@@ -2760,6 +2808,7 @@ int cd_playback_start(CDPlayback *p, uint64_t startFrame, CDOutputTarget target,
     result = inspect_device(p->device, p->stream, sourceRate, info, error);
     if (result != CD_OK) return failed_start(p, result, error);
     info->converts = target == CD_TARGET_SYSTEM_DEFAULT && p->converting;
+    p->paused = false;
     return CD_OK;
 }
 

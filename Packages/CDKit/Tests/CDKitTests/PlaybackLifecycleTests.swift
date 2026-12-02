@@ -6,7 +6,7 @@ import Testing
 
 private final class AudioDriverProbe: @unchecked Sendable {
     enum Call: Equatable {
-        case created, inspected, started(UInt64), enabled, stopRequested, stopping, stopped, destroyed
+        case created, inspected, started(UInt64), enabled, stopRequested, pausing, stopping, stopped, destroyed
     }
 
     struct Entry {
@@ -45,7 +45,7 @@ private final class AudioDriverProbe: @unchecked Sendable {
             recorded.append(Entry(call: call, onMainThread: Thread.isMainThread))
             switch call {
             case .enabled: enabled = true
-            case .stopRequested, .stopped, .destroyed: enabled = false
+            case .stopRequested, .pausing, .stopped, .destroyed: enabled = false
             default: break
             }
         }
@@ -123,6 +123,14 @@ private final class FakeAudioDriver: AudioPlaybackDriver, @unchecked Sendable {
         probe.record(.stopped)
         return snapshot()
     }
+
+    func pause() throws -> PlaybackSnapshot {
+        probe.record(.pausing)
+        try stopGate?.wait()
+        if failsCleanup { throw AudioDriverFailure.cleanup }
+        probe.record(.stopped)
+        return snapshot()
+    }
 }
 
 /// Exercises the actual worker, producer and player model without acquiring an audio device.
@@ -177,6 +185,15 @@ private final class OfflinePCMDriver: AudioPlaybackDriver {
         return convert(snapshot)
     }
 
+    func pause() throws -> PlaybackSnapshot {
+        probe.record(.pausing)
+        var snapshot = CDPlaybackSnapshot()
+        var error = CDError()
+        guard cd_playback_pause(playback.pointer, &snapshot, &error) == 0 else { throw AudioPlaybackError(error) }
+        probe.record(.stopped)
+        return convert(snapshot)
+    }
+
     private func convert(_ snapshot: CDPlaybackSnapshot) -> PlaybackSnapshot {
         PlaybackSnapshot(
             currentFrame: snapshot.currentFrame, underrunFrames: snapshot.underrunFrames,
@@ -189,6 +206,13 @@ private final class OfflinePCMDriver: AudioPlaybackDriver {
 
 private enum PCMStopAction: CaseIterable, Sendable {
     case pause, eject, quit
+
+    var driverCall: AudioDriverProbe.Call {
+        switch self {
+        case .pause: .pausing
+        case .eject, .quit: .stopping
+        }
+    }
 }
 
 @Test(arguments: PCMStopAction.allCases, [false, true])
@@ -222,7 +246,7 @@ private enum PCMStopAction: CaseIterable, Sendable {
     await model.refreshPlayback()
     #expect(model.currentFrame == playedFrames)
     #expect(model.isBuffering == !afterPlayback)
-    let previousStops = probe.calls.filter { $0 == .stopping }.count
+    let previousStops = probe.calls.filter { $0 == action.driverCall }.count
     var completed = false
     let stopping = Task {
         switch action {
@@ -232,7 +256,7 @@ private enum PCMStopAction: CaseIterable, Sendable {
         }
         completed = true
     }
-    try await waitUntil { probe.calls.filter { $0 == .stopping }.count > previousStops }
+    try await waitUntil { probe.calls.filter { $0 == action.driverCall }.count > previousStops }
     #expect(!completed && !probe.outputEnabled && !model.controlsEnabled)
     for _ in 0..<4 {
         #expect(renderPlayback(playback.pointer, frames: 128).allSatisfy { $0 == 0 })
@@ -498,7 +522,7 @@ func playbackSnapshot(_ playback: OpaquePointer) throws -> CDPlaybackSnapshot {
     return snapshot
 }
 
-@Test @MainActor func silentCallbackChecksumsPCMAndWritesOnlyZerosAcrossStopAndResume() async throws {
+@Test @MainActor func silentCallbackChecksumsPCMAndWritesOnlyZerosAcrossPauseAndResume() async throws {
     let playback = try OfflinePCMPlayback(
         source: ChecksumPCMSource(frameCount: 8_192), bufferFrames: 4_096, silentOutput: true
     )
@@ -513,7 +537,7 @@ func playbackSnapshot(_ playback: OpaquePointer) throws -> CDPlaybackSnapshot {
     #expect(snapshot.currentFrame == 256 && snapshot.underrunFrames == 0)
     #expect(snapshot.pcmChecksum == expectedRenderedPCMChecksum(pcmSamples(at: 0, count: 256)))
 
-    let paused = try await playback.stop()
+    let paused = try await playback.pause()
     try await Task.sleep(for: .milliseconds(20))
     let held = try playbackSnapshot(playback.pointer)
     let idleOutput = renderPlayback(playback.pointer, frames: 128)
@@ -532,8 +556,44 @@ func playbackSnapshot(_ playback: OpaquePointer) throws -> CDPlaybackSnapshot {
     _ = try await playback.stop()
 }
 
+@Test @MainActor func audibleCallbackChecksumsPCMOnlyWhenExplicitlyEnabled() async throws {
+    func renderSample(capturePCMChecksum: Bool) async throws -> (output: [Float], checksum: UInt64) {
+        let source = TestPCMSource(frameCount: 128)
+        let pointer = try makePCMPlayback(
+            source: source, bufferFrames: 4_096, capturePCMChecksum: capturePCMChecksum
+        )
+        defer {
+            var error = CDError()
+            #expect(cd_playback_destroy(pointer, &error) == 0)
+        }
+        var error = CDError()
+        #expect(cd_playback_prepare(pointer, 0, &error) == 0)
+        try await waitUntil { try playbackSnapshot(pointer).bufferedFrames == 128 }
+        cd_playback_enable_output(pointer)
+        let output = renderPlayback(pointer, frames: 128)
+        let checksum = try playbackSnapshot(pointer).pcmChecksum
+        #expect(cd_playback_stop(pointer, nil, &error) == 0)
+        return (output, checksum)
+    }
+
+    let ordinary = try await renderSample(capturePCMChecksum: false)
+    #expect(ordinary.output.contains { $0 != 0 })
+    #expect(ordinary.checksum == PCMChecksum.initialValue)
+
+    let diagnostic = try await renderSample(capturePCMChecksum: true)
+    #expect(diagnostic.output.contains { $0 != 0 })
+    #expect(diagnostic.checksum == expectedRenderedPCMChecksum(pcmSamples(at: 0, count: 128)))
+}
+
 private enum PhysicalStopAction: CaseIterable, Sendable {
     case pause, eject, remove, replace, disconnect, demo, quit
+
+    var driverCall: AudioDriverProbe.Call {
+        switch self {
+        case .pause: .pausing
+        case .eject, .remove, .replace, .disconnect, .demo, .quit: .stopping
+        }
+    }
 }
 
 private struct GatedDiscPCMSource: PCMSource {
@@ -577,7 +637,7 @@ private struct OfflineDiscPlayer {
             discOpener: opener, seekDelay: seekDelay,
             makeDiscEngine: { session in
                 CoreAudioPlaybackEngine {
-                    let discSource = DiscPCMSource(session: session)
+                    let discSource = try DiscPCMSource(session: session)
                     let source: any PCMSource
                     if let readGate { source = GatedDiscPCMSource(source: discSource, gate: readGate) }
                     else { source = discSource }
@@ -989,7 +1049,7 @@ private struct PhysicalWorkerIntegrationTests {
         }
         try await waitUntil { gate.hasEntered }
         await test.player.refreshPlayback()
-        let stopsBefore = test.probe.calls.filter { $0 == .stopping }.count
+        let stopsBefore = test.probe.calls.filter { $0 == action.driverCall }.count
         test.service.onEject = { #expect(source.isClosed && !test.probe.outputEnabled) }
         var completed = false
         let stopping = Task {
@@ -1004,7 +1064,7 @@ private struct PhysicalWorkerIntegrationTests {
             }
             completed = true
         }
-        try await waitUntil { test.probe.calls.filter { $0 == .stopping }.count > stopsBefore }
+        try await waitUntil { test.probe.calls.filter { $0 == action.driverCall }.count > stopsBefore }
         #expect(!test.probe.outputEnabled && !source.isClosed)
         if action == .pause || action == .eject || action == .demo || action == .quit {
             #expect(!completed)

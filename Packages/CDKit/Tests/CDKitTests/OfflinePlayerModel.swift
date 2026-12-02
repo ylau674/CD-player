@@ -2,6 +2,12 @@ import CDAudioCore
 import Foundation
 @testable import CDKit
 
+private struct UnconfiguredSACDDiscOpener: SACDDiscOpener {
+    func open(_ media: OpticalMedia, driveID: UInt64) throws -> any OpticalDataSectorSource {
+        throw CDReadError(.failed, "The offline player has no fake SACD sector source.")
+    }
+}
+
 extension PlayerModel {
     /// A player for offline tests. It takes `PlayerModel.init`'s parameters, but every default that
     /// would reach the Mac or CI runner is a fake: the output list, rate switching and its restore
@@ -17,8 +23,11 @@ extension PlayerModel {
         opticalService: (any OpticalDriveService)? = nil,
         driveSelectionDelay: Duration = .seconds(1),
         discOpener: any DiscOpener = FakeDiscOpener(),
+        sacdDiscOpener: any SACDDiscOpener = UnconfiguredSACDDiscOpener(),
         seekDelay: Duration = .milliseconds(300),
         makeDiscEngine: @escaping @MainActor (DiscSession) -> any PlaybackEngine = { _ in FakeEngine() },
+        makeSACDEngine: @escaping @MainActor (any PlaybackSource) -> any PlaybackEngine = { _ in FakeEngine() },
+        makeSACDProvider: @escaping @MainActor (UInt64) async throws -> (any PlaybackSourceProvider)? = { _ in nil },
         outputRateControl: any OutputRateControl = FakeOutputRateControl(),
         outputSelectionStore: any OutputSelectionStore = FakeOutputSelectionStore(),
         hdcdDecodePreferenceStore: any HDCDDecodePreferenceStore = FakeHDCDDecodePreferenceStore(),
@@ -32,8 +41,10 @@ extension PlayerModel {
         PlayerModel(
             engine: engine, audioLevelSource: audioLevelSource, audioClock: audioClock,
             automaticallyMonitor: automaticallyMonitor, opticalService: opticalService,
-            driveSelectionDelay: driveSelectionDelay, discOpener: discOpener, seekDelay: seekDelay,
-            makeDiscEngine: makeDiscEngine, outputRateControl: outputRateControl,
+            driveSelectionDelay: driveSelectionDelay, discOpener: discOpener,
+            sacdDiscOpener: sacdDiscOpener, seekDelay: seekDelay,
+            makeDiscEngine: makeDiscEngine, makeSACDEngine: makeSACDEngine, makeSACDProvider: makeSACDProvider,
+            outputRateControl: outputRateControl,
             outputSelectionStore: outputSelectionStore, hdcdDecodePreferenceStore: hdcdDecodePreferenceStore,
             volumeMirror: volumeMirror,
             sleepPrevention: sleepPrevention, powerMonitor: powerMonitor, wakeGrace: wakeGrace,

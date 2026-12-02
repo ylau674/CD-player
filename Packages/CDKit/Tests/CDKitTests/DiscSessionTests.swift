@@ -159,8 +159,8 @@ private func audioCD(id: UInt64 = 10) throws -> (media: OpticalMedia, table: CDT
     let session = try await DiscSession.open(cd.media, driveID: 1, tableOfContents: cd.table, opener: opener)
     let disc = try #require(opener.discs.first)
     #expect(RawCDReader.minimumSpeed == 176)
-    #expect(DiscPCMSource(session: session).readPacing == CD_READ_STEADY)
-    #expect(DiscPCMSource(session: session, readPacing: .burst).readPacing == CD_READ_BURST)
+    #expect(try DiscPCMSource(session: session).readPacing == CD_READ_STEADY)
+    #expect(try DiscPCMSource(session: session, readPacing: .burst).readPacing == CD_READ_BURST)
     #expect(disc.operations == [.tableOfContents])
     try await session.prepareForPlayback()
     let prepared = disc.operations

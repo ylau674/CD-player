@@ -140,12 +140,17 @@ public final class PlayerModel: ObservableObject {
     private let audioLevelSource: any AudioLevelSource
     private let audioClock: @Sendable () -> ContinuousClock.Instant
     private let makeDiscEngine: @MainActor (DiscSession) -> any PlaybackEngine
+    private let makeSACDEngine: @MainActor (any PlaybackSource) -> any PlaybackEngine
+    private let makeSACDProvider: @MainActor (UInt64) async throws -> (any PlaybackSourceProvider)?
     private var discEngine: (any PlaybackEngine)?
-    private var playbackEngine: any PlaybackEngine { discEngine ?? engine }
+    private var sacdEngine: (any PlaybackEngine)?
+    private var playbackEngine: any PlaybackEngine { sacdEngine ?? discEngine ?? engine }
     private let opticalService: (any OpticalDriveService)?
     private let discOpener: any DiscOpener
+    private let sacdDiscOpener: any SACDDiscOpener
     /// The open disc, kept while paused and closed on eject, removal, drive or source change, and quit.
     private(set) var discSession: DiscSession?
+    private(set) var sacdDiscSession: SACDDiscSession?
     private struct OpeningDiscSession {
         let id = UUID()
         let driveID: UInt64
@@ -156,7 +161,31 @@ public final class PlayerModel: ObservableObject {
         let id = UUID()
         let task: Task<Void, Never>
     }
+    private struct OpeningSACDDiscSession {
+        let id = UUID()
+        let driveID: UInt64
+        let mediaID: UInt64
+        let task: Task<SACDDiscSession, any Error>
+    }
+    private struct SACDPlaybackInfo {
+        let driveID: UInt64
+        let mediaID: UInt64
+        let disc: Disc
+        let outputRate: UInt64
+    }
+    private struct SACDIdentification {
+        let driveID: UInt64
+        let mediaID: UInt64
+        let generation: UInt64
+        let isConfirmed: Bool
+        let hasProvider: Bool
+    }
     private var openingDiscSession: OpeningDiscSession?
+    private var openingSACDDiscSession: OpeningSACDDiscSession?
+    /// By drive ID; each entry lasts until its disc leaves the drive or is replaced.
+    private var sacdUnreadableSectors: [UInt64: SACDUnreadableSectors] = [:]
+    private var sacdPlaybackInfo: SACDPlaybackInfo?
+    private var sacdIdentification: SACDIdentification?
     private var closingDiscSession: ClosingDiscSession?
     private let automaticallyMonitor: Bool
     private let driveSelectionDelay: Duration
@@ -179,6 +208,7 @@ public final class PlayerModel: ObservableObject {
     private var playingTarget: OutputTarget = .builtIn {
         didSet { updateVolumeMirror() }
     }
+    private var pausedPlaybackOutputIsRetained = false
     struct LostOutput: Equatable {
         /// Nil when the output's identity is unknown, so only Play or another choice clears the notice.
         let uid: String?
@@ -227,8 +257,13 @@ public final class PlayerModel: ObservableObject {
         opticalService: (any OpticalDriveService)? = nil,
         driveSelectionDelay: Duration = .seconds(1),
         discOpener: any DiscOpener = RawDiscOpener(),
+        sacdDiscOpener: any SACDDiscOpener = RawSACDDiscOpener(),
         seekDelay: Duration = .milliseconds(300),
         makeDiscEngine: @escaping @MainActor (DiscSession) -> any PlaybackEngine = { CoreAudioPlaybackEngine(session: $0) },
+        makeSACDEngine: @escaping @MainActor (any PlaybackSource) -> any PlaybackEngine = {
+            CoreAudioPlaybackEngine(source: $0)
+        },
+        makeSACDProvider: @escaping @MainActor (UInt64) async throws -> (any PlaybackSourceProvider)? = { _ in nil },
         outputRateControl: any OutputRateControl = CoreAudioOutputRateControl(),
         outputSelectionStore: any OutputSelectionStore = UserDefaultsOutputSelectionStore(),
         hdcdDecodePreferenceStore: any HDCDDecodePreferenceStore = UserDefaultsHDCDDecodePreferenceStore(),
@@ -261,6 +296,9 @@ public final class PlayerModel: ObservableObject {
         self.driveSelectionDelay = driveSelectionDelay
         self.seekDelay = seekDelay
         self.discOpener = discOpener
+        self.sacdDiscOpener = sacdDiscOpener
+        self.makeSACDEngine = makeSACDEngine
+        self.makeSACDProvider = makeSACDProvider
         source = opticalService == nil ? .demo : .opticalDrive
         if opticalService != nil {
             disc = nil
@@ -494,14 +532,27 @@ public final class PlayerModel: ObservableObject {
         }
         return "Track \(displayTrackNumber), elapsed \(timeText)"
     }
-    public var controlsEnabled: Bool {
-        guard disc != nil, !isBusy, !isShuttingDown, !isPreparingForSleep,
-              !isRecoveringOutputRates, !isSelectingDrive else { return false }
-        return source == .demo || (
-            opticalSnapshot.errorMessage == nil && selectedDrive?.issue == nil &&
-            selectedDrive?.media?.bsdName != nil && selectedDrive?.media?.contents.tableOfContents != nil
-        )
+    private var currentSACDIdentification: SACDIdentification? {
+        guard let drive = selectedDrive, let media = drive.media,
+              let identification = sacdIdentification,
+              identification.driveID == drive.id, identification.mediaID == media.id,
+              identification.generation == (media.playbackFacts?.generation ?? 0) else { return nil }
+        return identification
     }
+    public var controlsEnabled: Bool {
+        guard !isBusy, !isShuttingDown, !isPreparingForSleep,
+              !isRecoveringOutputRates, !isSelectingDrive else { return false }
+        if source == .demo { return disc != nil }
+        guard opticalSnapshot.errorMessage == nil, selectedDrive?.issue == nil,
+              selectedDrive?.media?.bsdName != nil else { return false }
+        if selectedDrive?.media?.contents.tableOfContents != nil { return disc != nil }
+        if case .possibleSACD? = selectedDrive?.media?.contents {
+            guard let identification = currentSACDIdentification else { return true }
+            return identification.isConfirmed && identification.hasProvider
+        }
+        return false
+    }
+    public var navigationEnabled: Bool { controlsEnabled && disc != nil }
     public var ejectEnabled: Bool {
         // While choosing a drive, Eject would still target the previous drive's disc.
         guard !isBusy, !isShuttingDown, !isPreparingForSleep,
@@ -560,7 +611,18 @@ public final class PlayerModel: ObservableObject {
                 default: return "\(discLabel) DETECTED"
                 }
             case .dataCD: return "DATA DISC"
-            case .other: return "NOT AUDIO CD"
+            case .possibleSACD where disc != nil:
+                switch state {
+                case .playing: return "SACD PLAYING"
+                case .paused: return "SACD PAUSED"
+                case .ended: return "SACD END"
+                default: return "SACD DETECTED"
+                }
+            case .possibleSACD:
+                guard let identification = currentSACDIdentification else { return "POSSIBLE SACD" }
+                if !identification.isConfirmed { return "NOT AUDIO CD" }
+                return identification.hasProvider ? "SACD DETECTED" : "EXTENSION REQUIRED"
+            case .dvdOrBluRay, .other: return "NOT AUDIO CD"
             case .unreadable: return "[ERR] \(PlayerErrorKind.disc.rawValue)"
             }
         }
@@ -613,6 +675,12 @@ public final class PlayerModel: ObservableObject {
             case "READING": base = "Reading disc metadata"
             case "DATA DISC": base = "Data disc detected"
             case "NOT AUDIO CD": base = "Disc is not an audio CD"
+            case "SACD DETECTED": base = "SACD detected"
+            case "SACD PLAYING": base = "SACD playing"
+            case "SACD PAUSED": base = "SACD paused"
+            case "SACD END": base = "SACD ended"
+            case "POSSIBLE SACD": base = "Possible SACD detected; press Play to check"
+            case "EXTENSION REQUIRED": base = "Confirmed SACD; install the SACD extension to play"
             case "DEMO READY": base = "Demo disc ready"
             case "DEMO PLAYING": base = "Demo playing"
             case "DEMO PAUSED": base = "Demo paused"
@@ -648,11 +716,29 @@ public final class PlayerModel: ObservableObject {
             let tracks = table.audioTracks.count == 1 ? "1 audio track" : "\(table.audioTracks.count) audio tracks"
             return "\(drive.name) | \(tracks) | \(duration)"
         }
-        if case .other(let type) = media.contents { return "\(drive.name) | \(type)" }
+        if case .possibleSACD(let kind) = media.contents {
+            if let info = sacdPlaybackInfo, info.mediaID == media.id, info.driveID == drive.id {
+                let seconds = info.disc.totalFrames / info.outputRate
+                let duration = String(format: "%02llu:%02llu", seconds / 60, seconds % 60)
+                let tracks = info.disc.tracks.count == 1
+                    ? "1 stereo track" : "\(info.disc.tracks.count) stereo tracks"
+                return "\(drive.name) | SACD \(tracks) | \(duration)"
+            }
+            if let identification = currentSACDIdentification {
+                if identification.isConfirmed && !identification.hasProvider {
+                    return "\(drive.name) | SACD | Extension required"
+                }
+                if !identification.isConfirmed { return "\(drive.name) | \(kind.displayName) | Not SACD" }
+            }
+            return "\(drive.name) | \(kind.displayName) | Possible SACD"
+        }
+        switch media.contents {
+        case .dvdOrBluRay(let type), .other(let type): return "\(drive.name) | \(type)"
+        default: break
+        }
         return drive.name
     }
-    /// The PCM format of the loaded disc, detected from its table of contents: 44.1 kHz / 16-bit stereo
-    /// for an audio CD. Without a disc, the CD format the player plays.
+    /// The PCM format of the loaded disc. Without a disc, the CD format the player plays.
     public var sourceFormat: AudioSourceFormat { disc?.format ?? .compactDisc }
     /// Describes the disc beside the power button; blank when there is no disc to describe. An HDCD
     /// disc names the depth it plays at: its own 16 bits, or 20 once decoded.
@@ -660,7 +746,16 @@ public final class PlayerModel: ObservableObject {
         if isSelectingDrive { return "" }
         if source == .demo { return disc == nil ? "" : "\(sourceFormat.description) source" }
         guard let media = selectedDrive?.media else { return "" }
-        guard let table = media.contents.tableOfContents else { return "Optical media" }
+        guard let table = media.contents.tableOfContents else {
+            if let info = sacdPlaybackInfo, info.mediaID == media.id, info.driveID == selectedDrive?.id {
+                return "SACD DSD64 to \(info.disc.format.description)"
+            }
+            if let identification = currentSACDIdentification,
+               identification.isConfirmed, !identification.hasProvider {
+                return "SACD extension required"
+            }
+            return "Optical media"
+        }
         let format = table.audioFormat ?? sourceFormat
         guard isHDCDDisc else { return "\(format.description) source" }
         let bits = playbackHDCDDecoded ? Self.hdcdDecodedBitsPerChannel : format.bitsPerChannel
@@ -701,7 +796,7 @@ public final class PlayerModel: ObservableObject {
     private var discLabel: String { isHDCDDisc ? "HDCD" : "CD" }
     /// The output-rate switch beside the output selector, lit while the output Play would use runs at
     /// the source's rate (44.1 kHz for an audio CD), as it always does during playback. Lighting it keeps
-    /// that rate between plays; unlit, Play still switches to it and Pause, Stop or quit switch back.
+    /// that rate between plays; otherwise user Pause retains it until Stop, eject, output change or quit.
     public var showsOutputRateSwitch: Bool { output != nil }
     public var outputMatchesSource: Bool { output?.sampleRate == Double(sourceFormat.sampleRate) }
     /// The output's type: speakers, headphones, USB, HDMI, DisplayPort, Thunderbolt, AirPlay or other.
@@ -954,6 +1049,7 @@ public final class PlayerModel: ObservableObject {
         monitor?.cancel()
         do {
             let snapshot = try await playbackEngine.stop()
+            pausedPlaybackOutputIsRetained = false
             guard actionRevision == revision, !isShuttingDown else { return }
             updatePlaybackQuality(from: snapshot)
             logPlaybackTotals("moved to another output", snapshot)
@@ -1154,6 +1250,25 @@ public final class PlayerModel: ObservableObject {
             if retargeting, state != .playing { await refreshOutput(retargeting: false) }
             return
         }
+        if state == .paused, !isBusy, pausedPlaybackOutputIsRetained {
+            let changed: Bool
+            if let inspected, let output {
+                changed = activeTarget != playingTarget || !sameOutput(inspected, output)
+            } else {
+                changed = inspected == nil && output != nil
+            }
+            if changed {
+                guard inspectionRevision == revision else { return }
+                pausedPlaybackOutputIsRetained = false
+                do {
+                    _ = try await playbackEngine.stop()
+                } catch {
+                    await reportFailure(error, as: playbackErrorKind(error))
+                    return
+                }
+                guard inspectionRevision == revision, !isShuttingDown else { return }
+            }
+        }
         if state == .playing, !isBusy {
             if target == .systemDefault, let inspected, let output, inspected.deviceID != output.deviceID {
                 await followDefaultOutputChange(from: output, expectedRevision: inspectionRevision)
@@ -1179,7 +1294,7 @@ public final class PlayerModel: ObservableObject {
         if let outputRateRecovery { await outputRateRecovery.value }
         // Play finds the output at the rate a switch in progress sets.
         if let outputRateChange { await outputRateChange.value }
-        guard controlsEnabled, let disc else { return }
+        guard controlsEnabled else { return }
         discardSleepPosition()
         let wasSeeking = pendingSeek != nil
         cancelPendingSeek()
@@ -1190,8 +1305,9 @@ public final class PlayerModel: ObservableObject {
         failure = nil
         do {
             if state == .playing {
+                guard let disc else { return }
                 monitor?.cancel()
-                let snapshot = try await playbackEngine.stop()
+                let snapshot = try await playbackEngine.pause()
                 guard actionRevision == revision, !isShuttingDown else { return }
                 updatePlaybackQuality(from: snapshot)
                 logPlaybackTotals(snapshot.finished ? "ended" : "paused", snapshot)
@@ -1199,13 +1315,18 @@ public final class PlayerModel: ObservableObject {
                 bufferedFrames = 0
                 playbackIsBuffering = false
                 if !wasSeeking && snapshot.finished {
+                    _ = try await playbackEngine.stop()
+                    pausedPlaybackOutputIsRetained = false
+                    guard actionRevision == revision, !isShuttingDown else { return }
                     await finishDisc(actionRevision: actionRevision)
                 } else {
                     state = .paused
+                    pausedPlaybackOutputIsRetained = true
                 }
             } else {
+                guard let playback = await preparePlaybackEngine(), actionRevision == revision,
+                      !isShuttingDown, let disc else { return }
                 if currentFrame == disc.totalFrames { currentFrame = 0 }
-                guard let playback = await preparePlaybackEngine(), actionRevision == revision, !isShuttingDown else { return }
                 try Task.checkCancellation()
                 let target = playbackTarget
                 let choice = selectedOutputChoiceID
@@ -1219,6 +1340,7 @@ public final class PlayerModel: ObservableObject {
                 adoptFallbackOutput(choice)
                 updateDisplayClock(for: started, at: currentFrame)
                 output = started
+                pausedPlaybackOutputIsRetained = false
                 hasSelectedTrack = true
                 playbackIsBuffering = true
                 state = .playing
@@ -1311,6 +1433,7 @@ public final class PlayerModel: ObservableObject {
         do {
             if wasSeeking && state != .playing && frame < disc.totalFrames {
                 let snapshot = try await playbackEngine.stop()
+                pausedPlaybackOutputIsRetained = false
                 guard actionRevision == revision, !isShuttingDown else { return }
                 updatePlaybackQuality(from: snapshot)
             }
@@ -1350,6 +1473,7 @@ public final class PlayerModel: ObservableObject {
     /// The disc played to its end. As after Stop, the disc is released and the display returns to the
     /// disc total; the status shows the end until the next action, and Play starts again at track 1.
     private func finishDisc(actionRevision: UInt64) async {
+        pausedPlaybackOutputIsRetained = false
         if source == .opticalDrive { await closeDiscSession() }
         guard actionRevision == revision, !isShuttingDown else { return }
         currentFrame = 0
@@ -1364,6 +1488,7 @@ public final class PlayerModel: ObservableObject {
         monitor?.cancel()
         do {
             let snapshot = try await playbackEngine.stop()
+            pausedPlaybackOutputIsRetained = false
             guard actionRevision == revision, !isShuttingDown else { return }
             updatePlaybackQuality(from: snapshot)
             bufferedFrames = 0
@@ -1435,10 +1560,20 @@ public final class PlayerModel: ObservableObject {
     private func preparePlaybackEngine() async -> (any PlaybackEngine)? {
         guard source == .opticalDrive else { return engine }
         let preparationRevision = revision
-        guard let session = await prepareDiscSession(), preparationRevision == revision,
-              discSession === session, !isShuttingDown else { return nil }
-        if discEngine == nil { discEngine = makeDiscEngine(session) }
-        return discEngine
+        guard let media = selectedDrive?.media else { return nil }
+        if media.contents.tableOfContents != nil {
+            guard let session = await prepareDiscSession(), preparationRevision == revision,
+                  discSession === session, !isShuttingDown else { return nil }
+            if discEngine == nil { discEngine = makeDiscEngine(session) }
+            return discEngine
+        }
+        if case .possibleSACD = media.contents {
+            guard let (session, _) = await prepareSACDPlayback(), preparationRevision == revision,
+                  sacdDiscSession === session, !isShuttingDown else { return nil }
+            guard sacdEngine != nil else { return nil }
+            return sacdEngine
+        }
+        return nil
     }
 
     public func stopOrEject() async {
@@ -1462,6 +1597,7 @@ public final class PlayerModel: ObservableObject {
         failure = nil
         do {
             let snapshot = try await playbackEngine.stop()
+            pausedPlaybackOutputIsRetained = false
             guard actionRevision == revision, !isShuttingDown else { return }
             if state == .playing { logPlaybackTotals("stopped", snapshot) }
             updatePlaybackQuality(from: snapshot)
@@ -1491,6 +1627,7 @@ public final class PlayerModel: ObservableObject {
         cancelPendingSeek()
         do {
             let snapshot = try await playbackEngine.stop()
+            pausedPlaybackOutputIsRetained = false
             updatePlaybackQuality(from: snapshot)
             if state == .playing { logPlaybackTotals("ejected", snapshot) }
             guard !isShuttingDown else { return }
@@ -1532,6 +1669,7 @@ public final class PlayerModel: ObservableObject {
         cancelDriveSelection()
         do {
             _ = try await playbackEngine.stop()
+            pausedPlaybackOutputIsRetained = false
             await closeDiscSession()
             guard !isShuttingDown else { return }
             // A sleep that began meanwhile cannot bring back the CD's position.
@@ -1581,6 +1719,7 @@ public final class PlayerModel: ObservableObject {
         driveSelection = nil
         do {
             _ = try await playbackEngine.stop()
+            pausedPlaybackOutputIsRetained = false
             guard !isShuttingDown else { return }
             if let id {
                 guard opticalSnapshot.drives.contains(where: { $0.id == id }) else {
@@ -1656,6 +1795,224 @@ public final class PlayerModel: ObservableObject {
         }
     }
 
+    private func prepareSACDPlayback() async -> (SACDDiscSession, SACDPlaybackInfo)? {
+        guard source == .opticalDrive, !isShuttingDown, let drive = selectedDrive,
+              let media = drive.media, case .possibleSACD = media.contents else { return nil }
+        if let sacdDiscSession, !sacdDiscSessionIsStale, let info = sacdPlaybackInfo {
+            return (sacdDiscSession, info)
+        }
+        let startRevision = revision
+        await closeDiscSession()
+        guard revision == startRevision, !isShuttingDown, !Task.isCancelled,
+              selectedDrive?.id == drive.id, selectedDrive?.media?.id == media.id else { return nil }
+        failure = nil
+        let opener = sacdDiscOpener
+        let unreadableSectors = unreadableSACDSectors(driveID: drive.id, mediaID: media.id)
+        let opening = OpeningSACDDiscSession(driveID: drive.id, mediaID: media.id, task: Task {
+            try await SACDDiscSession.open(
+                media, driveID: drive.id, opener: opener, unreadableSectors: unreadableSectors
+            )
+        })
+        openingSACDDiscSession = opening
+        let result = await opening.task.result
+        guard openingSACDDiscSession?.id == opening.id else {
+            await waitForDiscSessionCloses()
+            return nil
+        }
+        guard revision == startRevision, !isShuttingDown, !Task.isCancelled,
+              selectedDrive?.id == drive.id, selectedDrive?.media?.id == media.id else {
+            await closeDiscSession()
+            return nil
+        }
+        openingSACDDiscSession = nil
+        switch result {
+        case .success(let session):
+            let originalFacts = media.playbackFacts ?? PlaybackMediaFacts(
+                mediaID: UUID(),
+                generation: 0,
+                kind: .dvdOrBluRay,
+                isMounted: media.isMounted,
+                isEjectable: media.isEjectable
+            )
+            let facts = PlaybackMediaFacts(
+                mediaID: originalFacts.mediaID,
+                generation: originalFacts.generation,
+                kind: .confirmedSACD,
+                sectorCount: session.discSectorCount,
+                isMounted: originalFacts.isMounted,
+                isEjectable: originalFacts.isEjectable
+            )
+            let baselineProvider: (any PlaybackSourceProvider)?
+            do {
+                baselineProvider = try await makeSACDProvider(44_100)
+            } catch {
+                await session.close()
+                await reportFailure(error, as: .disc)
+                return nil
+            }
+            guard let baselineProvider, baselineProvider.match(facts).disposition == .supported else {
+                sacdIdentification = SACDIdentification(
+                    driveID: drive.id,
+                    mediaID: media.id,
+                    generation: facts.generation,
+                    isConfirmed: true,
+                    hasProvider: false
+                )
+                await session.close()
+                state = .ready
+                return nil
+            }
+            let outputRate: UInt64
+            do {
+                outputRate = try await sacdOutputRate()
+            } catch {
+                await session.close()
+                await reportFailure(error, as: .audio)
+                return nil
+            }
+            do {
+                let provider: (any PlaybackSourceProvider)?
+                if outputRate == 44_100 {
+                    provider = baselineProvider
+                } else {
+                    provider = try await makeSACDProvider(outputRate)
+                }
+                guard let provider, provider.match(facts).disposition == .supported else {
+                    sacdIdentification = SACDIdentification(
+                        driveID: drive.id,
+                        mediaID: media.id,
+                        generation: facts.generation,
+                        isConfirmed: true,
+                        hasProvider: false
+                    )
+                    await session.close()
+                    state = .ready
+                    return nil
+                }
+                let host = SACDSessionPlaybackHost(session: session, media: facts)
+                let openingSource = Task.detached(priority: .userInitiated) {
+                    try provider.open(facts, using: host)
+                }
+                let source = try await withTaskCancellationHandler {
+                    try await openingSource.value
+                } onCancel: {
+                    openingSource.cancel()
+                }
+                guard UInt64(source.format.sampleRateHz) == outputRate,
+                      source.format.validBits == 24,
+                      source.format.validBitsAlignment == .mostSignificant else {
+                    await closeSACDSource(source)
+                    throw PlaybackSourceContractError.invalidFormat(
+                        "The SACD provider returned an unsupported PCM format."
+                    )
+                }
+                let format = AudioSourceFormat.sacdPCM(sampleRate: UInt64(source.format.sampleRateHz))
+                let timeline: Disc
+                do {
+                    timeline = try Disc(playbackTimeline: source.timeline, format: format)
+                } catch {
+                    await closeSACDSource(source)
+                    throw error
+                }
+                guard revision == startRevision, !isShuttingDown, !Task.isCancelled,
+                      selectedDrive?.id == drive.id, selectedDrive?.media?.id == media.id else {
+                    await closeSACDSource(source)
+                    await session.close()
+                    return nil
+                }
+                let info = SACDPlaybackInfo(
+                    driveID: drive.id,
+                    mediaID: media.id,
+                    disc: timeline,
+                    outputRate: outputRate
+                )
+                sacdIdentification = SACDIdentification(
+                    driveID: drive.id,
+                    mediaID: media.id,
+                    generation: facts.generation,
+                    isConfirmed: true,
+                    hasProvider: true
+                )
+                sacdDiscSession = session
+                sacdPlaybackInfo = info
+                sacdEngine = makeSACDEngine(source)
+                disc = timeline
+                state = .ready
+                return (session, info)
+            } catch {
+                await session.close()
+                if Task.isCancelled || (error as? PlaybackSourceContractError) == .cancelled {
+                    return nil
+                }
+                await reportFailure(error, as: .disc)
+                return nil
+            }
+        case .failure(let error):
+            if error is SACDMediaProbeError {
+                sacdIdentification = SACDIdentification(
+                    driveID: drive.id,
+                    mediaID: media.id,
+                    generation: media.playbackFacts?.generation ?? 0,
+                    isConfirmed: false,
+                    hasProvider: false
+                )
+                state = .ready
+                return nil
+            }
+            await reportFailure(error, as: (error as? CDReadError)?.kind == .refused ? .access : .disc)
+            return nil
+        }
+    }
+
+    private func closeSACDSource(_ source: any PlaybackSource) async {
+        let logger = self.logger
+        await Task.detached(priority: .utility) {
+            do { try source.stop() } catch {
+                logger.error("SACD source stop failed: \(error.localizedDescription, privacy: .public)")
+            }
+            do { try source.close() } catch {
+                logger.error("SACD source close failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }.value
+    }
+
+    private func sacdOutputRate() async throws -> UInt64 {
+        let highRate: UInt64 = 88_200
+        let highFormat = AudioSourceFormat.sacdPCM(sampleRate: highRate)
+        let target = playbackTarget
+        let highRateOutputs = try await outputRateControl.discoverOutputs(format: highFormat)
+        let selectedHighRateOutput = outputDevice(for: target, in: highRateOutputs)
+        let outputRate = selectedHighRateOutput?.supportsSourceRate == true
+            && selectedHighRateOutput?.hasStereoOutput == true ? highRate : 44_100
+        let format = AudioSourceFormat.sacdPCM(sampleRate: outputRate)
+        let outputs = outputRate == highRate
+            ? highRateOutputs
+            : try await outputRateControl.discoverOutputs(format: format)
+        availableOutputs = outputs
+        updateSelectedOutput()
+        if target != .systemDefault {
+            guard let output = outputDevice(for: target, in: outputs),
+                  output.supportsSourceRate, output.hasStereoOutput else {
+                throw CDReadError(
+                    .failed,
+                    "The selected audio output does not support native stereo \(format.rateText) SACD playback."
+                )
+            }
+        }
+        return outputRate
+    }
+
+    private func outputDevice(for target: OutputTarget, in outputs: [AudioOutputDevice]) -> AudioOutputDevice? {
+        switch target {
+        case .builtIn:
+            outputs.first { $0.transport == .builtIn }
+        case .systemDefault:
+            outputs.first(where: \.isDefaultOutput)
+        case .device(let uid):
+            outputs.first { $0.id == uid }
+        }
+    }
+
     /// A session whose disc is no longer the selected drive's disc in optical mode.
     private var discSessionIsStale: Bool {
         guard let driveID = discSession?.driveID ?? openingDiscSession?.driveID,
@@ -1666,6 +2023,22 @@ public final class PlayerModel: ObservableObject {
             || selectedDrive?.media?.contents.tableOfContents == nil
     }
 
+    private var sacdDiscSessionIsStale: Bool {
+        guard let driveID = sacdDiscSession?.driveID ?? openingSACDDiscSession?.driveID,
+              let mediaID = sacdDiscSession?.mediaID ?? openingSACDDiscSession?.mediaID else { return false }
+        guard source == .opticalDrive, driveID == selectedDriveID, mediaID == selectedDrive?.media?.id,
+              opticalSnapshot.errorMessage == nil, selectedDrive?.issue == nil else { return true }
+        if case .possibleSACD? = selectedDrive?.media?.contents { return false }
+        return true
+    }
+
+    private func unreadableSACDSectors(driveID: UInt64, mediaID: UInt64) -> SACDUnreadableSectors {
+        if let known = sacdUnreadableSectors[driveID], known.mediaID == mediaID { return known }
+        let sectors = SACDUnreadableSectors(mediaID: mediaID)
+        sacdUnreadableSectors[driveID] = sectors
+        return sectors
+    }
+
     /// Closes the disc after any read in progress has finished.
     private func closeDiscSession() async {
         scheduleDiscSessionClose()
@@ -1673,15 +2046,23 @@ public final class PlayerModel: ObservableObject {
     }
 
     private func scheduleDiscSessionClose() {
-        guard discSession != nil || openingDiscSession != nil || discEngine != nil else { return }
+        guard discSession != nil || openingDiscSession != nil || discEngine != nil ||
+              sacdDiscSession != nil || openingSACDDiscSession != nil || sacdEngine != nil else { return }
+        pausedPlaybackOutputIsRetained = false
         let session = discSession
         let playback = discEngine
         let opening = openingDiscSession?.task
+        let sacdSession = sacdDiscSession
+        let sacdPlayback = sacdEngine
+        let openingSACD = openingSACDDiscSession?.task
         let previous = closingDiscSession?.task
         let logger = self.logger
         discSession = nil
         discEngine = nil
+        sacdDiscSession = nil
+        sacdEngine = nil
         openingDiscSession = nil
+        openingSACDDiscSession = nil
         closingDiscSession = ClosingDiscSession(task: Task {
             await previous?.value
             if let playback {
@@ -1692,12 +2073,28 @@ public final class PlayerModel: ObservableObject {
                 }
             }
             await session?.close()
+            if let sacdPlayback {
+                do {
+                    _ = try await sacdPlayback.stop()
+                } catch {
+                    logger.error("Cannot stop discarded SACD playback: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+            await sacdSession?.close()
             if let opening {
                 switch await opening.result {
                 case .success(let session):
                     await session.close()
                 case .failure(let error):
                     logger.error("Discarded disc open failed: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+            if let openingSACD {
+                switch await openingSACD.result {
+                case .success(let session):
+                    await session.close()
+                case .failure(let error):
+                    logger.error("Discarded SACD open failed: \(error.localizedDescription, privacy: .public)")
                 }
             }
         })
@@ -1749,6 +2146,9 @@ public final class PlayerModel: ObservableObject {
         let previousDrive = selectedDrive
         let previousError = opticalSnapshot.errorMessage
         opticalSnapshot = snapshot
+        sacdUnreadableSectors = sacdUnreadableSectors.filter { driveID, sectors in
+            snapshot.drives.contains { $0.id == driveID && $0.media?.id == sectors.mediaID }
+        }
         if !snapshot.drives.contains(where: { $0.id == selectedDriveID }) {
             selectedDriveID = snapshot.drives.first { $0.media?.contents.tableOfContents != nil }?.id
                 ?? snapshot.drives.first?.id
@@ -1784,12 +2184,26 @@ public final class PlayerModel: ObservableObject {
             cancelDriveSelection()
         }
         // The disc was removed or replaced, or its drive disconnected.
-        if discSessionIsStale { scheduleDiscSessionClose() }
+        if discSessionIsStale || sacdDiscSessionIsStale { scheduleDiscSessionClose() }
     }
 
     private func reconcileOpticalState(reset: Bool = false) {
         guard source == .opticalDrive else { return }
-        let timeline = selectedDrive?.media?.contents.tableOfContents.map { Disc(tableOfContents: $0) }
+        let drive = selectedDrive
+        let media = drive?.media
+        if let info = sacdPlaybackInfo,
+           info.driveID != drive?.id || info.mediaID != media?.id {
+            sacdPlaybackInfo = nil
+        }
+        let timeline: Disc?
+        if let table = media?.contents.tableOfContents {
+            timeline = Disc(tableOfContents: table)
+        } else if case .possibleSACD? = media?.contents,
+                  let info = sacdPlaybackInfo, info.driveID == drive?.id, info.mediaID == media?.id {
+            timeline = info.disc
+        } else {
+            timeline = nil
+        }
         if reset || disc != timeline {
             disc = timeline
             currentFrame = 0
@@ -1859,6 +2273,7 @@ public final class PlayerModel: ObservableObject {
         defer { isBusy = false }
         do {
             let snapshot = try await playbackEngine.stop()
+            pausedPlaybackOutputIsRetained = false
             guard pauseRevision == revision, !isShuttingDown else { return }
             updatePlaybackQuality(from: snapshot)
             logPlaybackTotals("paused by an output change", snapshot)
@@ -1901,6 +2316,7 @@ public final class PlayerModel: ObservableObject {
         defer { isBusy = false }
         do {
             let snapshot = try await playbackEngine.stop()
+            pausedPlaybackOutputIsRetained = false
             guard changeRevision == revision, !isShuttingDown else { return }
             updatePlaybackQuality(from: snapshot)
             let frame = min(snapshot.currentFrame, disc.totalFrames)
@@ -2000,6 +2416,7 @@ public final class PlayerModel: ObservableObject {
         var stopFailure: (any Error)?
         do {
             _ = try await playbackEngine.stop()
+            pausedPlaybackOutputIsRetained = false
         } catch {
             stopFailure = error
         }
@@ -2085,6 +2502,7 @@ public final class PlayerModel: ObservableObject {
         let sleepRevision = revision
         do {
             let snapshot = try await playbackEngine.stopBeforeSleep()
+            pausedPlaybackOutputIsRetained = false
             if snapshot.outputRestorePending {
                 restoresOutputAfterWake = true
                 logger.notice("The output did not finish restoring before sleep; restoring it after wake")
@@ -2227,6 +2645,7 @@ public final class PlayerModel: ObservableObject {
         let snapshot: PlaybackSnapshot?
         do {
             snapshot = try await playbackEngine.stop()
+            pausedPlaybackOutputIsRetained = false
         } catch {
             snapshot = nil
             message += " Cleanup failed: \(error.localizedDescription)"
@@ -2247,7 +2666,7 @@ public final class PlayerModel: ObservableObject {
     /// One line per playback run; the counts reset when Play starts the next run.
     private func logPlaybackTotals(_ outcome: String, _ snapshot: PlaybackSnapshot) {
         let seconds = Double(snapshot.currentFrame) / Double(sourceFormat.sampleRate)
-        logger.notice("Playback \(outcome, privacy: .public) at \(seconds, format: .fixed(precision: 2)) s: \(snapshot.underrunFrames) underrun frames; \(snapshot.concealedSectors) concealed sectors.")
+        logger.notice("Playback \(outcome, privacy: .public) at \(seconds, format: .fixed(precision: 2)) s: \(snapshot.underrunFrames) underrun frames; \(snapshot.concealedSectors) concealed sectors; \(snapshot.bufferedFrames) read-ahead frames.")
     }
 
     private func playbackErrorKind(_ error: any Error) -> PlayerErrorKind {

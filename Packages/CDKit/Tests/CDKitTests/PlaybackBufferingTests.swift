@@ -268,6 +268,36 @@ final class PCMReadGate: @unchecked Sendable {
     _ = try await full.stop()
 }
 
+@Test @MainActor func aSourceThatToleratesLongReadStallsRemainsBufferingAndResumes() async throws {
+    let gate = PCMReadGate()
+    let source = TestPCMSource(
+        frameCount: 100,
+        toleratesLongReadStalls: true,
+        body: { frame, count in
+            pcmSamples(at: frame, count: try gate.count(at: frame, capacity: count))
+        }
+    )
+    let playback = try OfflinePCMPlayback(source: source, bufferFrames: 4_096)
+    defer { gate.allow(through: .max) }
+    try playback.prepare()
+    try await waitUntil { gate.waitingAt == 0 }
+    cd_playback_enable_output(playback.pointer)
+    #expect(renderPlayback(playback.pointer, frames: 128).allSatisfy { $0 == 0 })
+
+    try await Task.sleep(for: .seconds(11))
+    var snapshot = CDPlaybackSnapshot()
+    var error = CDError()
+    #expect(cd_playback_snapshot(playback.pointer, &snapshot, &error) == 0)
+    #expect(snapshot.buffering && snapshot.currentFrame == 0)
+
+    gate.allow(through: source.frameCount)
+    try await waitUntil { try playbackSnapshot(playback.pointer).bufferedFrames == 100 }
+    #expect(renderPlayback(playback.pointer, frames: 100) ==
+        pcmSamples(at: 0, count: 100).map { Float($0) / 32_768 })
+    #expect(try playbackSnapshot(playback.pointer).finished)
+    _ = try await playback.stop()
+}
+
 @Test(arguments: [127, 512, 1_024])
 @MainActor func repeatedBufferingPreservesShortReadsAcrossRingWraps(quantum: Int) async throws {
     let threshold = UInt64(CD_PLAYBACK_PREFILL_FRAMES)

@@ -1,3 +1,4 @@
+import CDAudioProvider
 import CDKit
 import Darwin
 import Foundation
@@ -261,7 +262,9 @@ struct AudioCheck {
         session: DiscSession, target: OutputTarget, policy: DiscReadPacingPolicy, sustainedPacing: Bool,
         decodeHDCD: Bool
     ) async throws -> UInt64 {
-        let engine = CoreAudioPlaybackEngine(session: session, silentOutput: true, readPacing: policy)
+        let engine = CoreAudioPlaybackEngine(
+            session: session, silentOutput: true, readPacing: policy, sourceProvider: linkedCDProvider
+        )
         print("Pacing: \(policy.rawValue)")
         let statisticsBefore = await session.readStatistics
         let consumedFrames = try await withSilentOutput(engine, target: target) {
@@ -603,7 +606,9 @@ struct AudioCheck {
             ? "Retry policy: single pass, the app's default (each block read once; C2-flagged samples interpolated)."
             : "Retry policy: retry (C2-flagged blocks re-read with spare buffer time; none while BUFFERING).")
 
-        let engine = CoreAudioPlaybackEngine(session: session, silentOutput: true, readPacing: .steady)
+        let engine = CoreAudioPlaybackEngine(
+            session: session, silentOutput: true, readPacing: .steady, sourceProvider: linkedCDProvider
+        )
         let statisticsBefore = await session.readStatistics
         let clearedBefore = await session.sectorsClearedByRetry
         let clock = ContinuousClock()
@@ -780,4 +785,10 @@ struct AudioCheck {
         guard let duration else { return "not measured" }
         return String(format: "%.0f ms", durationSeconds(duration) * 1_000)
     }
+}
+
+/// The check tool links the CD provider the app loads from Contents/PlugIns, so its reads cross
+/// the same C ABI as the app's.
+@Sendable func linkedCDProvider() throws -> any PlaybackSourceProvider {
+    try PlaybackPlugIns.linkedProvider(cdplayer_source_provider_v1)
 }

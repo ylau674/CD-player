@@ -8,6 +8,7 @@ protocol PCMSource: Sendable {
     var frameCount: UInt64 { get }
     var readPacing: CDReadPacing { get }
     var hdcdEligible: Bool { get }
+    var toleratesLongReadStalls: Bool { get }
     func read(at frame: UInt64, maxFrames: Int) throws -> [Int16]
     func read(at frame: UInt64, maxFrames: Int, context: PCMReadContext) throws -> PCMReadResult
     func read24(at frame: UInt64, maxFrames: Int, context: PCMReadContext) throws -> PCM24ReadResult
@@ -16,6 +17,7 @@ protocol PCMSource: Sendable {
 extension PCMSource {
     var readPacing: CDReadPacing { CD_READ_UNPACED }
     var hdcdEligible: Bool { false }
+    var toleratesLongReadStalls: Bool { false }
     func read(at frame: UInt64, maxFrames: Int) throws -> [Int16] {
         throw CDReadError(.failed, "The PCM source does not provide 16-bit samples.")
     }
@@ -51,61 +53,6 @@ struct PCM24ReadResult: Sendable {
     var concealedSectors: UInt64 = 0
     var unverified = false
 }
-
-struct DiscPCMSource: PCMSource {
-    // Leave room for overlap and alignment guards within the 37-sector raw-read cap.
-    static let maxSectorsPerRead = 33
-    let session: DiscSession
-    let readPacing: CDReadPacing
-
-    init(session: DiscSession, readPacing: DiscReadPacingPolicy = .steady) {
-        self.session = session
-        self.readPacing = readPacing.cValue
-    }
-
-    var format: AudioSourceFormat { session.disc.format }
-    var frameCount: UInt64 { session.disc.totalFrames }
-    var hdcdEligible: Bool { true }
-
-    func read(at frame: UInt64, maxFrames: Int) throws -> [Int16] {
-        try read(at: frame, maxFrames: maxFrames, context: PCMReadContext()).samples
-    }
-
-    func read(at frame: UInt64, maxFrames: Int, context: PCMReadContext) throws -> PCMReadResult {
-        guard maxFrames > 0, frame <= frameCount else {
-            throw CDReadError(.failed, "The PCM frame request is outside the disc.")
-        }
-        if frame == frameCount { return PCMReadResult(samples: []) }
-        guard let track = session.disc.track(at: frame),
-              let position = session.disc.sectorPosition(at: frame) else {
-            throw CDReadError(.failed, "The PCM frame has no audio sector.")
-        }
-        let offset = Int(position.frame)
-        let framesPerSector = Int(track.framesPerSector)
-        let channels = Int(format.channels)
-        let limit = min(maxFrames, Self.maxSectorsPerRead * framesPerSector - offset)
-        let frames = Int(min(UInt64(limit), track.endFrame - frame))
-        let sectors = (offset + frames + framesPerSector - 1) / framesPerSector
-        let block = try session.readForProducer(
-            from: position.sector, count: sectors, track: track, context: context
-        )
-        return PCMReadResult(
-            samples: Array(block.samples[offset * channels..<(offset + frames) * channels]),
-            trackNumber: UInt32(track.number),
-            concealedSectors: block.concealedSectors, unverified: block.unverified
-        )
-    }
-}
-
-private extension DiscReadPacingPolicy {
-    var cValue: CDReadPacing {
-        switch self {
-        case .steady: CD_READ_STEADY
-        case .burst: CD_READ_BURST
-        }
-    }
-}
-
 private final class PCMSourceContext: Sendable {
     let source: any PCMSource
     init(_ source: any PCMSource) { self.source = source }
@@ -116,7 +63,7 @@ private final class PCMSourceContext: Sendable {
 /// C refuses a source format it cannot carry unchanged.
 func makePCMPlayback(
     source: any PCMSource, bufferFrames: Int, silentOutput: Bool = false,
-    levelSource: CoreAudioLevelSource? = nil
+    capturePCMChecksum: Bool = false, levelSource: CoreAudioLevelSource? = nil
 ) throws -> OpaquePointer {
     let levelTable = try levelSource?.playbackTable()
     let context = Unmanaged.passRetained(PCMSourceContext(source))
@@ -125,7 +72,8 @@ func makePCMPlayback(
         frameCount: source.frameCount, context: context.toOpaque(),
         read: wideSource ? nil : readPCMSource, readWide: wideSource ? readWidePCMSource : nil,
         destroy: releasePCMSource, readPacing: source.readPacing,
-        format: source.format.cValue, hdcdEligible: source.hdcdEligible
+        format: source.format.cValue, hdcdEligible: source.hdcdEligible,
+        toleratesLongReadStalls: source.toleratesLongReadStalls
     )
     var error = CDError()
     let createdPlayback: OpaquePointer?
@@ -139,6 +87,22 @@ func makePCMPlayback(
     guard let playback = createdPlayback else {
         context.release()
         throw AudioPlaybackError(error)
+    }
+    if capturePCMChecksum {
+        var checksumError = CDError()
+        if cd_playback_set_pcm_checksum_enabled(playback, true, &checksumError) != 0 {
+            let original = AudioPlaybackError(checksumError)
+            var cleanupError = CDError()
+            if cd_playback_destroy(playback, &cleanupError) != 0 {
+                let cleanup = AudioPlaybackError(cleanupError)
+                throw AudioPlaybackError(
+                    message: "\(original.message) Cleanup failed: \(cleanup.message)",
+                    code: original.code,
+                    systemStatus: original.systemStatus
+                )
+            }
+            throw original
+        }
     }
     return playback
 }

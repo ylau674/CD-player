@@ -9,6 +9,7 @@ PACKAGE_DIR="$ROOT/build/packages"
 VERSION="1.4.1"
 BUNDLE_ID="io.github.ylau674.CDPlayer"
 ZIP="$PACKAGE_DIR/CDPlayer-$VERSION-macOS.zip"
+SIGNING_IDENTITY="${SIGNING_IDENTITY:--}"
 
 for tool in xcodegen xcodebuild codesign ditto shasum lipo; do
     if ! command -v "$tool" >/dev/null 2>&1; then
@@ -26,6 +27,7 @@ xcodebuild \
     -configuration Release \
     -derivedDataPath "$DERIVED_DATA" \
     ARCHS=arm64 \
+    CODE_SIGN_IDENTITY="$SIGNING_IDENTITY" \
     build
 
 if [[ ! -d "$APP" ]]; then
@@ -61,14 +63,30 @@ if ! /usr/libexec/PlistBuddy -c 'Print :NSHumanReadableCopyright' "$APP/Contents
     exit 1
 fi
 
-codesign --verify --strict --verbose=2 "$APP"
+# Playback refuses to start without the CD provider sealed into the app's signature.
+PLUGIN="$APP/Contents/PlugIns/CDAudioProvider.bundle"
+if ! nm -gU "$PLUGIN/Contents/MacOS/CDAudioProvider" 2>/dev/null | grep -q ' _cdplayer_source_provider_v1$'; then
+    echo "Release app is missing the CD playback plug-in or its entry point." >&2
+    exit 1
+fi
+if ! codesign --display --entitlements - --xml "$APP" 2>/dev/null | grep -q 'com.apple.security.cs.disable-library-validation'; then
+    echo "Release app cannot load its ad-hoc signed plug-in without disable-library-validation." >&2
+    exit 1
+fi
+
+codesign --verify --deep --strict --verbose=2 "$APP"
 SIGNATURE=$(codesign --display --verbose=4 "$APP" 2>&1)
 if ! grep -Eq 'flags=.*runtime' <<<"$SIGNATURE"; then
     echo "Release app is missing the hardened runtime flag." >&2
     exit 1
 fi
-if ! grep -q 'Signature=adhoc' <<<"$SIGNATURE"; then
-    echo "Release app is not ad-hoc signed." >&2
+if [[ "$SIGNING_IDENTITY" == "-" ]]; then
+    if ! grep -q 'Signature=adhoc' <<<"$SIGNATURE"; then
+        echo "Release app is not ad-hoc signed." >&2
+        exit 1
+    fi
+elif ! grep -Eq '^TeamIdentifier=[A-Za-z0-9]+$' <<<"$SIGNATURE"; then
+    echo "The selected signing identity produced an app with no Team ID." >&2
     exit 1
 fi
 

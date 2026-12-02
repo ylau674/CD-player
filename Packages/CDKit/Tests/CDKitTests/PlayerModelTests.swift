@@ -76,10 +76,15 @@ actor FakeEngine: PlaybackEngine {
     private var targetOutputs: [OutputTarget: OutputInfo] = [:]
     private var startFailure: (any Error)?
     private(set) var stops = 0
+    private(set) var pauses = 0
     private(set) var sleepStops = 0
     private var defersOutputRestoreBeforeSleep = false
+    private let playbackSampleRate: Double
 
-    init(totalFrames: UInt64 = Disc.demo.totalFrames) { self.totalFrames = totalFrames }
+    init(totalFrames: UInt64 = Disc.demo.totalFrames, playbackSampleRate: Double = 44_100) {
+        self.totalFrames = totalFrames
+        self.playbackSampleRate = playbackSampleRate
+    }
 
     func inspectOutput(on target: OutputTarget, format: AudioSourceFormat) throws -> OutputInfo {
         inspectTargets.append(target)
@@ -89,7 +94,7 @@ actor FakeEngine: PlaybackEngine {
         if inspectFails { throw TestFailure.inspect }
         return targetOutputs[target] ?? output
     }
-    /// Playback always runs the output at the source's 44.1 kHz.
+    /// Playback runs the output at the configured source rate.
     func start(at frame: UInt64, on target: OutputTarget) async throws -> OutputInfo {
         starts.append(frame)
         startTargets.append(target)
@@ -100,7 +105,7 @@ actor FakeEngine: PlaybackEngine {
         self.frame = frame
         concealedSectors = 0
         unverified = false
-        return (targetOutputs[target] ?? output).at(44_100)
+        return (targetOutputs[target] ?? output).at(playbackSampleRate)
     }
     func start(at frame: UInt64, on target: OutputTarget, decodeHDCD: Bool) async throws -> OutputInfo {
         hdcdSettings.append(decodeHDCD)
@@ -117,6 +122,13 @@ actor FakeEngine: PlaybackEngine {
     func stop() async throws -> PlaybackSnapshot {
         stops += 1
         calls.append("stop")
+        if delayStop { await withCheckedContinuation { delayedStops.append($0) } }
+        if cleanupFails { throw TestFailure.cleanup }
+        return currentSnapshot()
+    }
+    func pause() async throws -> PlaybackSnapshot {
+        pauses += 1
+        calls.append("pause")
         if delayStop { await withCheckedContinuation { delayedStops.append($0) } }
         if cleanupFails { throw TestFailure.cleanup }
         return currentSnapshot()
@@ -488,11 +500,28 @@ actor FakeEngine: PlaybackEngine {
     #expect(model.timeText == "00:12")
     await model.togglePlayback()
     #expect(model.state == .paused)
+    let pauseCount = await engine.pauses
+    let stopCount = await engine.stops
+    #expect(pauseCount == 1 && stopCount == 0)
     #expect(model.trackText == "01")
     #expect(model.timeText == "00:12")
     #expect(!model.isShowingDiscSummary)
     await model.togglePlayback()
     #expect(await engine.starts == [0, 12 * Disc.sampleRate])
+    try await model.shutdown()
+}
+
+@Test @MainActor func stoppingAfterPauseUsesTheOutputRestorationPath() async throws {
+    let engine = FakeEngine()
+    let model = PlayerModel.offline(engine: engine, automaticallyMonitor: false)
+    await model.togglePlayback()
+    await model.togglePlayback()
+    #expect(model.state == .paused)
+
+    await model.stopOrEject()
+    let pauseCount = await engine.pauses
+    let stopCount = await engine.stops
+    #expect(model.state == .ready && pauseCount == 1 && stopCount == 1)
     try await model.shutdown()
 }
 
@@ -623,7 +652,9 @@ actor FakeEngine: PlaybackEngine {
     await model.scan(.forward)
     #expect(model.state == .playing && model.currentFrame == 85 * Disc.sampleRate)
     #expect(await engine.starts == [0, 80 * Disc.sampleRate])
-    #expect(await engine.stops == 1)
+    let pauseCount = await engine.pauses
+    let stopCount = await engine.stops
+    #expect(stopCount == 0 && pauseCount == 1)
     try await model.shutdown()
 }
 
@@ -764,7 +795,9 @@ actor FakeEngine: PlaybackEngine {
     await model.togglePlayback()
     #expect(model.state == .playing)
     #expect(await engine.starts == [0, 60 * Disc.sampleRate, 75 * Disc.sampleRate])
-    #expect(await engine.stops == 2)
+    let pauseCount = await engine.pauses
+    let stopCount = await engine.stops
+    #expect(stopCount == 0 && pauseCount == 2)
     try await model.shutdown()
 }
 
@@ -1017,7 +1050,8 @@ actor FakeEngine: PlaybackEngine {
     #expect(await restores.stopsSeen.isEmpty)
     try await model.shutdown()
     let stops = await engine.stops
-    #expect(stops >= 2)
+    let pauses = await engine.pauses
+    #expect(stops >= 1 && pauses == 1)
     #expect(await restores.stopsSeen == [stops])
 }
 

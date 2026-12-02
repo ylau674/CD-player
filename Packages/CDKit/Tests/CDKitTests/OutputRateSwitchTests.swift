@@ -176,7 +176,7 @@ private func makePlayer(output: OutputInfo, control: FakeOutputRateControl) asyn
     #expect(player.errorDetail == nil && player.state == .ready)
 }
 
-@Test @MainActor func outputRateSwitchIsLitAndLockedDuringPlaybackThenFollowsTheRestoredRate() async throws {
+@Test @MainActor func outputRateSwitchRetainsTheSourceRateWhilePaused() async throws {
     let control = FakeOutputRateControl()
     let (player, _) = await makePlayer(output: .headphones(at: 48_000), control: control)
     player.startOutputMonitoring()
@@ -188,16 +188,35 @@ private func makePlayer(output: OutputInfo, control: FakeOutputRateControl) asyn
     await player.toggleOutputRate()
     #expect(await control.calls == [.recover])
 
-    // Pause puts back the rate playback replaced; Core Audio announces it and the switch dims.
     await player.togglePlayback()
     #expect(player.state == .paused)
-    control.announceChange()
-    try await waitUntil { !player.outputMatchesSource }
-    #expect(player.outputRateSwitchEnabled)
+    #expect(player.outputMatchesSource && player.outputRateSwitchEnabled)
+    #expect(player.outputRateLabel == "External Headphones at 44.1 kHz, matching the source. Click to restore 48 kHz.")
     try await player.shutdown()
     let calls = await control.calls
     #expect(calls.first == .recover && calls.last == .restoreChanged)
-    #expect(calls.filter { $0 == .recover }.count >= 2)
+    #expect(calls.filter { $0 == .recover }.count == 1)
+}
+
+@Test @MainActor func changedOutputWhilePausedReleasesTheRetainedPlaybackOutput() async throws {
+    let control = FakeOutputRateControl()
+    let (player, engine) = await makePlayer(output: .headphones(at: 48_000), control: control)
+    player.startOutputMonitoring()
+    await player.inspectOutput()
+    await player.togglePlayback()
+    await player.togglePlayback()
+    #expect(player.state == .paused && player.outputMatchesSource)
+    #expect(await engine.pauses == 1)
+    #expect(await engine.stops == 0)
+
+    await engine.setOutput(OutputInfo(
+        deviceID: 8, name: "Replacement Headphones", sampleRate: 48_000, hogOwner: -1,
+        supportsSourceRate: true, isDefaultOutput: true, usesSpeakers: false, restoreRate: 48_000
+    ))
+    control.announceChange()
+    try await waitUntil { await engine.stops == 1 && player.output?.deviceID == 8 }
+    #expect(player.state == .paused)
+    try await player.shutdown()
 }
 
 @Test @MainActor func outputRateSwitchIsUnavailableWhenItCannotChangeTheRate() async throws {

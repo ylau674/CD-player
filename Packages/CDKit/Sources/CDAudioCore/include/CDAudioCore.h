@@ -298,6 +298,7 @@ typedef struct {
     CDReadPacing readPacing;
     CDSourceFormat format;
     bool hdcdEligible;
+    bool toleratesLongReadStalls;
 } CDPCMSource;
 
 typedef struct {
@@ -395,6 +396,8 @@ CDPlayback *cd_playback_create_source_with_levels(CDPCMSource source, size_t buf
 int cd_playback_prepare(CDPlayback *playback, uint64_t startFrame, CDError *error);
 /* Offline only: configures HDCD decoding before prepare. Live playback supplies this on start. */
 int cd_playback_set_hdcd_decode_enabled(CDPlayback *playback, bool enabled, CDError *error);
+/* Enables checksum capture without silencing output. Configure before prepare. */
+int cd_playback_set_pcm_checksum_enabled(CDPlayback *playback, bool enabled, CDError *error);
 /* Current source-peak run, or zero when no run has started. */
 uint32_t cd_playback_level_run(const CDPlayback *playback);
 /* Resolves the target when no output is held, so System Default uses the default at that moment and
@@ -427,7 +430,7 @@ typedef struct {
     CDPageUsage hdcdStartup;
 } CDPlaybackMemory;
 
-/* Diagnostics for the read-ahead ring and HDCD start-up buffer. Stop returns both to macOS and
+/* Diagnostics for the read-ahead ring and HDCD start-up buffer. Pause/Stop return both to macOS and
    prepare claims what the run needs; the start-up buffer is returned once detection decides.
    Safe to call while playing, but not concurrently with prepare. */
 void cd_playback_memory(const CDPlayback *playback, CDPlaybackMemory *memory);
@@ -442,6 +445,10 @@ void cd_playback_render(CDPlayback *playback, AudioBufferList *output);
    whether the user chose it or the previous one disappeared. */
 int cd_playback_snapshot(CDPlayback *playback, CDPlaybackSnapshot *snapshot,
                          CDError *error);
+/* Stops rendering and reading without restoring its changed rate/format or releasing the output. */
+int cd_playback_pause(CDPlayback *playback, CDPlaybackSnapshot *snapshot,
+                      CDError *error);
+/* Stops rendering and reading, restores any changed rate/format, and releases the output. */
 int cd_playback_stop(CDPlayback *playback, CDPlaybackSnapshot *snapshot,
                      CDError *error);
 /* Stop before system sleep. Once sleep begins, macOS can hold an output change until wake, so a
@@ -457,7 +464,7 @@ int cd_playback_destroy(CDPlayback *playback, CDError *error);
    chosen since is kept, and an output still unplugged cannot be changed. The first failure is
    reported after every output has been tried. */
 int cd_audio_restore_output_rates(CDError *error);
-/* The output-rate switch, only for use while no playback holds the output. Device targets resolve by
+/* The output-rate switch, only for use while playback is not running. Device targets resolve by
    UID. Both act on the output Play would choose and describe it in info afterward. Matching sets
    sourceRate and records the rate it replaced, so playback then leaves the rate as it is and quitting
    restores it. */

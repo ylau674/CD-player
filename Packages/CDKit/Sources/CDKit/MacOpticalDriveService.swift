@@ -9,6 +9,7 @@ public final class MacOpticalDriveService: OpticalDriveService {
     private var onChange: (@MainActor (OpticalSnapshot) -> Void)?
     private var pendingRefresh: Task<Void, Never>?
     private var loadingSince: [UInt64: ContinuousClock.Instant] = [:]
+    private var mediaIdentityTracker = PlaybackMediaIdentityTracker()
     private var lastSnapshot: OpticalSnapshot?
     private let logger = Logger(subsystem: "io.github.ylau674.CDPlayer", category: "Optical")
 
@@ -68,7 +69,7 @@ public final class MacOpticalDriveService: OpticalDriveService {
         guard let observation else { return }
         let snapshot: OpticalSnapshot
         do {
-            let drives = try scan(session: observation.session)
+            let drives = mediaIdentityTracker.update(try scan(session: observation.session))
             let present = Set(drives.compactMap { $0.media?.id })
             loadingSince = loadingSince.filter { present.contains($0.key) }
             snapshot = OpticalSnapshot(drives: drives)
@@ -93,6 +94,7 @@ public final class MacOpticalDriveService: OpticalDriveService {
         onChange = nil
         lastSnapshot = nil
         loadingSince.removeAll()
+        mediaIdentityTracker.resetPresence()
     }
 
     public func eject(media: OpticalMedia, from driveID: UInt64) async throws {
@@ -177,13 +179,15 @@ public final class MacOpticalDriveService: OpticalDriveService {
             )
             media = OpticalMedia(
                 id: mediaID, bsdName: bsdName, contents: contents, isMounted: nil,
-                isEjectable: values["Ejectable"] as? Bool == true
+                isEjectable: values["Ejectable"] as? Bool == true,
+                sizeBytes: (values["Size"] as? NSNumber)?.uint64Value
             )
         }
         guard let found = media else { return nil }
         return OpticalMedia(
             id: found.id, bsdName: found.bsdName, contents: found.contents,
-            isMounted: mountKnown ? mounted : nil, isEjectable: found.isEjectable
+            isMounted: mountKnown ? mounted : nil, isEjectable: found.isEjectable,
+            sizeBytes: found.sizeBytes
         )
     }
 
@@ -196,10 +200,11 @@ public final class MacOpticalDriveService: OpticalDriveService {
         guard bsdName != nil else {
             return isLoading ? .reading : unreadable("macOS did not provide an optical-disc device identifier.")
         }
+        let size = (properties["Size"] as? NSNumber)?.uint64Value
         guard IOObjectConformsTo(entry, "IOCDMedia") != 0 else {
-            return .other(properties["Type"] as? String ?? "DVD / Blu-ray / non-CD media")
+            return OpticalContentsClassifier.nonCDMedia(type: properties["Type"] as? String, size: size)
         }
-        if (properties["Size"] as? NSNumber)?.uint64Value == 0 { return .other("Blank CD") }
+        if size == 0 { return .other("Blank CD") }
         guard let data = properties["TOC"] as? Data else {
             return isLoading ? .reading : unreadable("macOS did not provide the CD track table.")
         }
@@ -329,6 +334,54 @@ enum OpticalRegistry {
         defer { IOObjectRelease(drive) }
         let characteristics = try properties(of: drive)["Device Characteristics"] as? [String: Any] ?? [:]
         return CDReadFeatures.decode(deviceCharacteristics: characteristics)
+    }
+
+    /// Re-checks that this BSD name still identifies the same whole non-CD optical disc.
+    static func verifySACDReadable(_ media: OpticalMedia, driveID: UInt64) throws -> UInt64 {
+        guard case .possibleSACD(let kind) = media.contents,
+              let bsdName = media.bsdName,
+              let expectedSize = media.sizeBytes,
+              expectedSize > 0,
+              expectedSize % UInt64(OpticalDataSectorBlock.sectorBytes) == 0,
+              let matching = IOBSDNameMatching(kIOMainPortDefault, 0, bsdName) else {
+            throw CDReadError(.failed, "The selected optical disc is not ready for reading.")
+        }
+        let entry = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+        guard entry != 0 else {
+            throw CDReadError(.gone, "The selected disc was removed or replaced before it could be read.")
+        }
+        defer { IOObjectRelease(entry) }
+
+        do {
+            let values = try properties(of: entry)
+            let currentSize = (values["Size"] as? NSNumber)?.uint64Value
+            guard try id(of: entry) == media.id,
+                  IOObjectConformsTo(entry, "IOMedia") != 0,
+                  IOObjectConformsTo(entry, "IOCDMedia") == 0,
+                  values["Whole"] as? Bool == true,
+                  currentSize == expectedSize,
+                  OpticalContentsClassifier.nonCDMedia(
+                    type: values["Type"] as? String,
+                    size: currentSize
+                  ) == .possibleSACD(kind),
+                  try owningDrive(of: entry) == driveID else {
+                throw CDReadError(.gone, "The selected disc was removed or replaced before it could be read.")
+            }
+        } catch let error as CDReadError {
+            throw error
+        } catch let error as OpticalDriveError {
+            throw CDReadError(.failed, error.message)
+        }
+
+        guard let matchingDrive = IORegistryEntryIDMatching(driveID) else {
+            throw CDReadError(.gone, "The selected optical drive was disconnected.")
+        }
+        let drive = IOServiceGetMatchingService(kIOMainPortDefault, matchingDrive)
+        guard drive != 0 else {
+            throw CDReadError(.gone, "The selected optical drive was disconnected.")
+        }
+        IOObjectRelease(drive)
+        return expectedSize / UInt64(OpticalDataSectorBlock.sectorBytes)
     }
 
     static func properties(of entry: io_registry_entry_t) throws -> [String: Any] {
