@@ -6966,3 +6966,34 @@ https://github.com/ylau674/CD-player/releases/tag/v1.5.0. GitHub reports the
 uploaded ZIP digest as
 `sha256:a69ceec225ce0134954480b89e822591cdeac630507d49002314c319b6232788`,
 matching the tested local package.
+
+## Version 1.5.1: launch-time Settings window (2026-12-04)
+
+Version 1.5.0 opened an empty "CD Player Settings" window at every launch.
+`CDPlayerApp` declares `Settings { EmptyView() }` only to carry the menu
+commands; the player panel is an AppKit `PlayerWindow` created by
+`PlayerAppDelegate`. Through 1.4.1 that Settings scene was the only scene,
+and SwiftUI opens no window for it at launch. Version 1.5.0 added
+`Window("Playback Extensions", id: "playback-extensions")`. With a regular
+window scene present, SwiftUI opens the first declared scene at launch, which
+is the empty Settings placeholder.
+
+Throwaway apps on macOS 27.2.1 confirmed the behaviour. With only a Settings
+scene, no window opened. Adding a `Window` scene after it opened the Settings
+window; putting the `Window` first opened that window instead. Suppressing only
+the `Window` scene with `.defaultLaunchBehavior(.suppressed)` still opened the
+Settings window. Suppressing the Settings scene left only the player panel.
+
+The fix applies `.defaultLaunchBehavior(.suppressed)` to the Settings
+placeholder. The menu commands are unchanged, and Manage Playback Extensions
+still opens its window through `openWindow(id: "playback-extensions")`.
+Version 1.5.1 (13) contains only this fix and the version bump.
+
+Verification: the CDKit suite passed normally (527 tests) and under ASan and
+TSan (493 each), and the 37 native UI tests passed. `./Tools/package-release.sh`
+produced `CDPlayer-1.5.1-macOS.zip` with SHA-256
+`b3555c0725adc517b984926f08649240e249c0c41c7b9ecb5ddf0cffbe28f29b`. With
+owner approval, the extracted package was launched once without Play. It
+reported version 1.5.1, and `CGWindowListCopyWindowInfo` showed one on-screen
+window, `CD Player` (426 × 156), the player panel. The app was then quit
+normally.

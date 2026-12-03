@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-04
+
+### Fixed
+
+- An empty CD Player Settings window no longer opens at launch. Version 1.5.0
+  added the Playback Extensions window scene, which made SwiftUI open the
+  first declared scene, the menu-only Settings placeholder, on every launch.
+  The placeholder now has its launch behaviour suppressed; Manage Playback
+  Extensions still opens its window.
+
 ## [1.5.0] - 2026-12-03
 
 ### Added
@@ -433,7 +443,8 @@ BDR-XS07U USB drive.
   - the full [behaviour specification and development log](docs/DEVELOPMENT_LOG.md).
 - A GitHub Actions workflow that runs the offline test suite on macOS.
 
-[Unreleased]: https://github.com/ylau674/CD-player/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/ylau674/CD-player/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/ylau674/CD-player/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/ylau674/CD-player/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/ylau674/CD-player/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/ylau674/CD-player/compare/v1.3.5...v1.4.0
