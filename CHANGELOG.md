@@ -6,11 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-03
+
 ### Added
 
 - Defined the versioned C playback-source ABI (1.2) and Swift contract models,
   with fake-backed format, timeline, lifecycle, cancellation and bounded-read
   tests. See [the ABI description](docs/PLAYBACK_SOURCE_ABI.md).
+- Expanded the playback core and output pipeline to accept stereo 24-bit PCM
+  at 44.1 or 88.2 kHz from playback sources. CD playback remains 16-bit and
+  bit-exact; no shipped source in this release produces 24-bit audio.
 - Attach stable host-generated playback media IDs, replacement generations
   and coarse media facts to optical metadata; provider matching and media
   identification remain separate from sector I/O.
@@ -32,9 +37,11 @@ All notable changes to this project are documented here. The format follows
   validate its stereo timeline before track navigation is enabled. ABI 1.2
   carries the confirmed media facts, disc sector count and the host-selected
   PCM rate: 88.2 kHz when the output supports it, otherwise 44.1 kHz.
-- Confirmed SACD media without an extension reports `EXTENSION REQUIRED`; a
-  DVD/Blu-ray candidate whose Master TOC does not confirm SACD reports
-  `NOT AUDIO CD`. Neither starts output negotiation or playback.
+- Confirmed SACD media without an enabled extension reports
+  `EXTENSION REQUIRED`; a DVD/Blu-ray candidate whose Master TOC does not
+  confirm SACD reports `NOT AUDIO CD`. Neither starts output negotiation or
+  playback. An enabled local ad-hoc development extension is not trusted by
+  Release and results in a signature error; it is not distributed.
 - SACD data-sector medium errors are not retried by the app. A failed sector
   range is remembered until the disc is ejected or replaced, so Play after
   Stop does not wait on the same damaged area again.
@@ -62,7 +69,10 @@ All notable changes to this project are documented here. The format follows
   app. Debug additionally permits explicitly approved ad-hoc development
   packages, pins their code-directory hashes and requires new approval after
   changes. Ad-hoc signatures do not authenticate publishers, and these checks
-  are not equivalent to kernel-enforced library validation.
+  are not equivalent to kernel-enforced library validation. The public
+  ad-hoc-signed Release has no Team ID and cannot load optional extensions.
+  Confirmed SACD media with no enabled extension reports `EXTENSION REQUIRED`;
+  an enabled ad-hoc development extension is rejected as untrusted.
 
 ## [1.4.1] - 2026-11-13
 
@@ -423,7 +433,8 @@ BDR-XS07U USB drive.
   - the full [behaviour specification and development log](docs/DEVELOPMENT_LOG.md).
 - A GitHub Actions workflow that runs the offline test suite on macOS.
 
-[Unreleased]: https://github.com/ylau674/CD-player/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/ylau674/CD-player/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/ylau674/CD-player/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/ylau674/CD-player/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/ylau674/CD-player/compare/v1.3.5...v1.4.0
 [1.3.5]: https://github.com/ylau674/CD-player/compare/v1.3.4...v1.3.5
