@@ -1,5 +1,7 @@
+import AppleArchive
 import Foundation
 import PlaybackSourceABI
+import System
 import Testing
 
 @testable import CDKit
@@ -25,6 +27,18 @@ private struct ExtensionFixture {
         }
         defaults = suiteDefaults
 
+        try Self.writeBundle(
+            at: package,
+            manifest: manifest
+                ?? PlaybackExtensionManifest(
+                    identifier: PlaybackExtensionStore.sacdStereoIdentifier,
+                    displayName: "SACD Stereo",
+                    version: "1.0.0"
+                )
+        )
+    }
+
+    static func writeBundle(at package: URL, manifest value: PlaybackExtensionManifest) throws {
         let resources = package.appendingPathComponent("Contents/Resources", isDirectory: true)
         let executableDirectory = package.appendingPathComponent("Contents/MacOS", isDirectory: true)
         let notices = package.appendingPathComponent("Contents/Notices", isDirectory: true)
@@ -33,13 +47,6 @@ private struct ExtensionFixture {
             at: executableDirectory, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: notices, withIntermediateDirectories: true)
 
-        let value =
-            manifest
-            ?? PlaybackExtensionManifest(
-                identifier: PlaybackExtensionStore.sacdStereoIdentifier,
-                displayName: "SACD Stereo",
-                version: "1.0.0"
-            )
         let manifestData = try JSONEncoder().encode(value)
         try manifestData.write(to: resources.appendingPathComponent("manifest.json"))
         try Data("test executable".utf8).write(
@@ -73,6 +80,39 @@ private struct ExtensionFixture {
             allowAdHocDevelopmentExtensions: allowAdHocDevelopmentExtensions,
             signatureCheck: signatureCheck
         )
+    }
+
+    func store(archiveLimits: PlaybackExtensionArchive.Limits) -> PlaybackExtensionStore {
+        PlaybackExtensionStore(
+            hostBundleURL: host, directoryURL: root, defaults: defaults,
+            allowAdHocDevelopmentExtensions: false, archiveLimits: archiveLimits,
+            signatureCheck: { _, _ in .team("TEAMID1234") }
+        )
+    }
+
+    /// Archives a bundle of `version` into a single package file the way the
+    /// extension packaging script does.
+    func archivedPackage(version: String) throws -> URL {
+        let temporaryRoot = root.deletingLastPathComponent()
+        let bundle = temporaryRoot.appendingPathComponent("build-\(version).cdplayerext", isDirectory: true)
+        try Self.writeBundle(
+            at: bundle,
+            manifest: PlaybackExtensionManifest(
+                identifier: PlaybackExtensionStore.sacdStereoIdentifier,
+                displayName: "SACD Stereo",
+                version: version
+            )
+        )
+        let archive = temporaryRoot.appendingPathComponent("SACD-\(version).cdplayerext")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/aa")
+        process.arguments = ["archive", "-d", bundle.path, "-o", archive.path]
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw PlaybackExtensionStoreError.ioFailure("aa archive failed.")
+        }
+        return archive
     }
 
     func remove() {
@@ -174,6 +214,27 @@ private struct ExtensionFixture {
     }
     #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).isEmpty)
     #expect(!(try await store.restartIsRequired()))
+}
+
+@Test func aReviewedDevelopmentArchiveIsApprovedForThatBuildOnly() async throws {
+    let fixture = try ExtensionFixture()
+    defer { fixture.remove() }
+    let store = fixture.store(allowAdHocDevelopmentExtensions: true) { _, _ in
+        .adHoc(codeDirectoryHash: "archive-build")
+    }
+    let archive = try fixture.archivedPackage(version: "1.0.1")
+    await #expect(throws: PlaybackExtensionStoreError.developmentApprovalRequired) {
+        try await store.install(from: archive)
+    }
+    let review = try await store.review(from: archive)
+    #expect(review.requiresDevelopmentApproval)
+    #expect(review.requiresConfirmation)
+    _ = try await store.install(review)
+    let relaunched = fixture.store(allowAdHocDevelopmentExtensions: true) { _, _ in
+        .adHoc(codeDirectoryHash: "archive-build")
+    }
+    try await relaunched.markLaunchComplete()
+    #expect(try await relaunched.installedExtensions().first?.error == nil)
 }
 #else
 @Test func releaseBuildCannotEnableAdHocExtensions() async throws {
@@ -322,4 +383,216 @@ private struct ExtensionFixture {
     }
     try await store.markLaunchComplete()
     #expect(try await store.sacdProvider(outputRateHz: 88_200) == nil)
+}
+
+private enum TestArchiveEntry {
+    case directory(String)
+    case file(String, String, mode: UInt64 = 0o644)
+    case symbolicLink(String, target: String)
+}
+
+private func writeArchive(_ entries: [TestArchiveEntry], to url: URL) throws {
+    guard let file = ArchiveByteStream.fileStream(
+        path: FilePath(url.path), mode: .writeOnly, options: [.create, .truncate],
+        permissions: FilePermissions(rawValue: 0o644)
+    ),
+        let compressed = ArchiveByteStream.compressionStream(using: .lzfse, writingTo: file),
+        let encoder = ArchiveStream.encodeStream(writingTo: compressed)
+    else {
+        throw PlaybackExtensionStoreError.ioFailure("Could not create the test archive.")
+    }
+    func header(_ type: ArchiveHeader.EntryType, _ path: String, mode: UInt64) -> ArchiveHeader {
+        let header = ArchiveHeader()
+        header.append(.uint(key: ArchiveHeader.FieldKey("TYP"), value: UInt64(type.rawValue)))
+        header.append(.string(key: ArchiveHeader.FieldKey("PAT"), value: path))
+        header.append(.uint(key: ArchiveHeader.FieldKey("MOD"), value: mode))
+        return header
+    }
+    for entry in entries {
+        switch entry {
+        case .directory(let path):
+            try encoder.writeHeader(header(.directory, path, mode: 0o755))
+        case .file(let path, let contents, let mode):
+            let bytes = Array(contents.utf8)
+            let fileHeader = header(.regularFile, path, mode: mode)
+            fileHeader.append(.blob(key: ArchiveHeader.FieldKey("DAT"), size: UInt64(bytes.count)))
+            try encoder.writeHeader(fileHeader)
+            try bytes.withUnsafeBytes { try encoder.writeBlob(key: ArchiveHeader.FieldKey("DAT"), from: $0) }
+        case .symbolicLink(let path, let target):
+            let linkHeader = header(.link, path, mode: 0o755)
+            linkHeader.append(.string(key: ArchiveHeader.FieldKey("LNK"), value: target))
+            try encoder.writeHeader(linkHeader)
+        }
+    }
+    try encoder.close()
+    try compressed.close()
+    try file.close()
+}
+
+@Test func installsASingleFilePackageAsAVerifiedBundle() async throws {
+    let fixture = try ExtensionFixture()
+    defer { fixture.remove() }
+    let archive = try fixture.archivedPackage(version: "1.0.0")
+    let store = fixture.store()
+    let review = try await store.review(from: archive)
+    #expect(review.manifest.version == "1.0.0")
+    #expect(review.replacing == nil)
+    #expect(!review.requiresConfirmation)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).isEmpty)
+
+    let installed = try await store.install(review)
+    let name = "\(PlaybackExtensionStore.sacdStereoIdentifier).cdplayerext"
+    #expect(installed.packageURL.lastPathComponent == name)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path) == [name])
+    let executable = installed.packageURL.appendingPathComponent("Contents/MacOS/SACDPlaybackExtension")
+    let manifest = installed.packageURL.appendingPathComponent(PlaybackExtensionStore.defaultManifestPath)
+    #expect(try FileManager.default.attributesOfItem(atPath: executable.path)[.posixPermissions] as? Int == 0o755)
+    #expect(try FileManager.default.attributesOfItem(atPath: manifest.path)[.posixPermissions] as? Int == 0o644)
+    let records = try await store.installedExtensions()
+    #expect(records.map(\.version) == ["1.0.0"])
+    #expect(records.first?.error == nil)
+    #expect(try await store.restartIsRequired())
+}
+
+@Test func aReviewedPackageReplacesTheInstalledVersionInPlace() async throws {
+    let fixture = try ExtensionFixture()
+    defer { fixture.remove() }
+    let store = fixture.store()
+    let original = try await store.install(from: fixture.package)
+    try await store.setEnabled(false, for: original.id)
+    try await store.markLaunchComplete()
+    let update = try fixture.archivedPackage(version: "1.1.0")
+    await #expect(throws: PlaybackExtensionStoreError.duplicateIdentifier(original.id)) {
+        try await store.install(from: update)
+    }
+
+    let review = try await store.review(from: update)
+    #expect(review.replacing?.version == "1.0.0")
+    #expect(review.requiresConfirmation)
+    #expect(!review.requiresDevelopmentApproval)
+    let replaced = try await store.install(review)
+    #expect(replaced.packageURL == original.packageURL)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path)
+        == [original.packageURL.lastPathComponent])
+    let records = try await store.installedExtensions()
+    #expect(records.map(\.version) == ["1.1.0"])
+    #expect(records.first?.isEnabled == true)
+    #expect(try await store.restartIsRequired())
+}
+
+@Test func installRefusesAPackageThatChangedSinceItsReview() async throws {
+    let fixture = try ExtensionFixture()
+    defer { fixture.remove() }
+    let store = fixture.store()
+    let package = try fixture.archivedPackage(version: "1.1.0")
+    let review = try await store.review(from: package)
+    try FileManager.default.removeItem(at: package)
+    try FileManager.default.moveItem(at: try fixture.archivedPackage(version: "1.2.0"), to: package)
+    await #expect(throws: PlaybackExtensionStoreError.untrusted("The package changed after it was reviewed.")) {
+        try await store.install(review)
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).isEmpty)
+
+    let current = try await store.review(from: package)
+    _ = try await store.install(from: fixture.package)
+    await #expect(throws: PlaybackExtensionStoreError.duplicateIdentifier(PlaybackExtensionStore.sacdStereoIdentifier)) {
+        try await store.install(current)
+    }
+    #expect(try await store.installedExtensions().map(\.version) == ["1.0.0"])
+}
+
+@Test func anIdentifierDifferingOnlyInCaseNeverReplacesTheInstalledPackage() async throws {
+    let fixture = try ExtensionFixture()
+    defer { fixture.remove() }
+    let store = fixture.store()
+    let original = try await store.install(from: fixture.package)
+    let mixedCase = "io.github.ylau674.CDPlayer.SACD-Stereo"
+    let impostor = fixture.root.deletingLastPathComponent().appendingPathComponent("Other.cdplayerext")
+    try ExtensionFixture.writeBundle(
+        at: impostor,
+        manifest: PlaybackExtensionManifest(identifier: mixedCase, displayName: "Other", version: "9.0.0")
+    )
+
+    await #expect(throws: PlaybackExtensionStoreError.duplicateIdentifier(mixedCase)) {
+        try await store.review(from: impostor)
+    }
+    await #expect(throws: PlaybackExtensionStoreError.duplicateIdentifier(mixedCase)) {
+        try await store.install(from: impostor)
+    }
+    let records = try await store.installedExtensions()
+    #expect(records.map(\.id) == [original.id])
+    #expect(records.map(\.version) == ["1.0.0"])
+    #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path)
+        == [original.packageURL.lastPathComponent])
+}
+
+@Test(arguments: [
+    ([.symbolicLink("Contents/MacOS/SACDPlaybackExtension", target: "/bin/sh")],
+     "The extension archive may contain only files and directories."),
+    // Apple Archive's decoder itself rejects these headers before the path check.
+    ([.file("Contents/../../escaped", "x")], nil),
+    ([.file("/Contents/absolute", "x")], nil),
+    ([.file("Other/file", "x")], "The extension archive contains a path outside its bundle."),
+    ([.file("Contents/Info.plist", "x"), .file("Contents/Info.plist", "y")],
+     "The extension archive contains a duplicate or conflicting path."),
+    ([.file("Contents/Resources", "x"), .file("Contents/Resources/manifest.json", "y")],
+     "The extension archive contains a conflicting path."),
+] as [([TestArchiveEntry], String?)])
+private func refusesUnsafeArchiveEntries(entries: [TestArchiveEntry], detail: String?) async throws {
+    let fixture = try ExtensionFixture()
+    defer { fixture.remove() }
+    let archive = fixture.root.deletingLastPathComponent().appendingPathComponent("Unsafe.cdplayerext")
+    try writeArchive([.directory(""), .directory("Contents")] + entries, to: archive)
+    let store = fixture.store()
+    for attempt in [{ _ = try await store.review(from: archive) }, { _ = try await store.install(from: archive) }]
+        as [@Sendable () async throws -> Void]
+    {
+        do {
+            try await attempt()
+            Issue.record("An unsafe archive was accepted.")
+        } catch PlaybackExtensionStoreError.invalidPackage(let message) {
+            if let detail { #expect(message == detail) }
+        }
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).isEmpty)
+    #expect(!FileManager.default.fileExists(
+        atPath: fixture.root.deletingLastPathComponent().appendingPathComponent("escaped").path))
+}
+
+@Test func refusesDamagedOversizedAndLinkedPackageFiles() async throws {
+    let fixture = try ExtensionFixture()
+    defer { fixture.remove() }
+    let temporaryRoot = fixture.root.deletingLastPathComponent()
+    let garbage = temporaryRoot.appendingPathComponent("Garbage.cdplayerext")
+    try Data("not an archive".utf8).write(to: garbage)
+    await #expect(
+        throws: PlaybackExtensionStoreError.invalidPackage("The extension archive is damaged or not an Apple Archive.")
+    ) {
+        try await fixture.store().install(from: garbage)
+    }
+
+    let link = temporaryRoot.appendingPathComponent("Link.cdplayerext")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: fixture.package)
+    await #expect(
+        throws: PlaybackExtensionStoreError.invalidPackage(
+            "The extension package must be a package file or a regular directory bundle.")
+    ) {
+        try await fixture.store().install(from: link)
+    }
+
+    let archive = temporaryRoot.appendingPathComponent("Small.cdplayerext")
+    try writeArchive([.directory(""), .directory("Contents"), .file("Contents/Info.plist", "12345")], to: archive)
+    let archiveBytes = try #require(
+        try FileManager.default.attributesOfItem(atPath: archive.path)[.size] as? Int64)
+    let cases: [(PlaybackExtensionArchive.Limits, String)] = [
+        (.init(archiveBytes: archiveBytes - 1), "The extension archive exceeds the size limit."),
+        (.init(entries: 2), "The extension archive has too many entries."),
+        (.init(expandedBytes: 4), "The extension archive expands beyond the size limit."),
+    ]
+    for (limits, detail) in cases {
+        await #expect(throws: PlaybackExtensionStoreError.invalidPackage(detail)) {
+            try await fixture.store(archiveLimits: limits).install(from: archive)
+        }
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).isEmpty)
 }

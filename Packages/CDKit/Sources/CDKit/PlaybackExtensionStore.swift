@@ -53,6 +53,26 @@ public struct PlaybackExtensionRecord: Equatable, Identifiable, Sendable {
     }
 }
 
+/// A verified package awaiting installation. Installing it requires the user's
+/// confirmation when it is an ad-hoc development build or replaces an installed
+/// package.
+public struct PlaybackExtensionInstallReview: Equatable, Identifiable, Sendable {
+    public let sourceURL: URL
+    public let manifest: PlaybackExtensionManifest
+    public let signature: PlaybackExtensionSignature
+    /// The installed package this one replaces, which may itself be invalid.
+    public let replacing: PlaybackExtensionRecord?
+
+    public var id: String { "\(sourceURL.path)|\(manifest.identifier)|\(manifest.version)" }
+
+    public var requiresDevelopmentApproval: Bool {
+        if case .adHoc = signature { return true }
+        return false
+    }
+
+    public var requiresConfirmation: Bool { requiresDevelopmentApproval || replacing != nil }
+}
+
 public enum PlaybackExtensionStoreError: LocalizedError, Equatable, Sendable {
     case invalidPackage(String)
     case incompatible(String)
@@ -94,8 +114,10 @@ public enum PlaybackExtensionSignature: Equatable, Sendable {
     case adHoc(codeDirectoryHash: String)
 }
 
-/// Installs signed first-party extension packages outside the app bundle.
-/// Filesystem, signature and dynamic-loader work runs on a private serial queue.
+/// Installs signed first-party extension packages outside the app bundle. A package
+/// is either a single archive file or, for development, a bundle directory; both are
+/// installed as a bundle directory. Filesystem, signature and dynamic-loader work runs
+/// on a private serial queue.
 public final class PlaybackExtensionStore: @unchecked Sendable {
     public typealias SignatureCheck = @Sendable (_ package: URL, _ host: URL) throws -> PlaybackExtensionSignature
 
@@ -132,6 +154,7 @@ public final class PlaybackExtensionStore: @unchecked Sendable {
     private let hostBundleURL: URL
     private let directoryURL: URL
     private let defaults: UserDefaults
+    private let archiveLimits: PlaybackExtensionArchive.Limits
     private let signatureCheck: SignatureCheck
     public let allowsAdHocDevelopmentExtensions: Bool
     private var loadedLibraries: [String: LoadedLibrary] = [:]
@@ -151,16 +174,35 @@ public final class PlaybackExtensionStore: @unchecked Sendable {
         )
     }
 
-    public init(
+    public convenience init(
         hostBundleURL: URL,
         directoryURL: URL?,
         defaults: UserDefaults,
         allowAdHocDevelopmentExtensions: Bool = false,
         signatureCheck: @escaping SignatureCheck
     ) {
+        self.init(
+            hostBundleURL: hostBundleURL,
+            directoryURL: directoryURL,
+            defaults: defaults,
+            allowAdHocDevelopmentExtensions: allowAdHocDevelopmentExtensions,
+            archiveLimits: PlaybackExtensionArchive.Limits(),
+            signatureCheck: signatureCheck
+        )
+    }
+
+    init(
+        hostBundleURL: URL,
+        directoryURL: URL?,
+        defaults: UserDefaults,
+        allowAdHocDevelopmentExtensions: Bool,
+        archiveLimits: PlaybackExtensionArchive.Limits,
+        signatureCheck: @escaping SignatureCheck
+    ) {
         self.hostBundleURL = hostBundleURL.standardizedFileURL
         self.directoryURL = (directoryURL ?? Self.defaultDirectoryURL()).standardizedFileURL
         self.defaults = defaults
+        self.archiveLimits = archiveLimits
         self.signatureCheck = signatureCheck
         #if DEBUG
         allowsAdHocDevelopmentExtensions = allowAdHocDevelopmentExtensions
@@ -182,12 +224,32 @@ public final class PlaybackExtensionStore: @unchecked Sendable {
         try await onQueue { try self.installedExtensionsSynchronously() }
     }
 
+    /// Installs a new package; an already installed identifier is refused.
     @discardableResult
     public func install(
         from packageURL: URL, approvingAdHocDevelopment: Bool = false
     ) async throws -> PlaybackExtensionRecord {
         try await onQueue {
-            try self.installSynchronously(from: packageURL, approvingAdHocDevelopment: approvingAdHocDevelopment)
+            try self.installSynchronously(
+                from: packageURL, approvingAdHocDevelopment: approvingAdHocDevelopment, review: nil
+            )
+        }
+    }
+
+    /// Verifies a package without installing it and reports what it would replace.
+    public func review(from packageURL: URL) async throws -> PlaybackExtensionInstallReview {
+        try await onQueue { try self.reviewSynchronously(from: packageURL) }
+    }
+
+    /// Installs a reviewed package, replacing the installed one it named. Call this
+    /// only after the user confirms a review that requires confirmation. The package
+    /// must still have the reviewed manifest and signature.
+    @discardableResult
+    public func install(_ review: PlaybackExtensionInstallReview) async throws -> PlaybackExtensionRecord {
+        try await onQueue {
+            try self.installSynchronously(
+                from: review.sourceURL, approvingAdHocDevelopment: false, review: review
+            )
         }
     }
 
@@ -271,55 +333,157 @@ public final class PlaybackExtensionStore: @unchecked Sendable {
         return records
     }
 
+    private func reviewSynchronously(from sourceURL: URL) throws -> PlaybackExtensionInstallReview {
+        try validateExtensionDirectory(createIfMissing: true)
+        let source = sourceURL.standardizedFileURL
+        let package: VerifiedPackage
+        switch try packageSource(at: source) {
+        case .directory:
+            package = try verifyPackage(at: source, requireDevelopmentApproval: false)
+        case .archive:
+            let staging = makeStagingURL()
+            defer { try? FileManager.default.removeItem(at: staging) }
+            package = try stagePackage(from: source, kind: .archive, at: staging)
+        }
+        return PlaybackExtensionInstallReview(
+            sourceURL: source, manifest: package.manifest, signature: package.signature,
+            replacing: try installedPackage(replacedBy: package.manifest.identifier)
+        )
+    }
+
     private func installSynchronously(
-        from sourceURL: URL, approvingAdHocDevelopment: Bool
+        from sourceURL: URL, approvingAdHocDevelopment: Bool, review: PlaybackExtensionInstallReview?
     ) throws -> PlaybackExtensionRecord {
         try validateExtensionDirectory(createIfMissing: true)
-        let package = try verifyPackage(at: sourceURL, requireDevelopmentApproval: false)
-        if case .adHoc = package.signature, !approvingAdHocDevelopment {
+        let source = sourceURL.standardizedFileURL
+        let kind = try packageSource(at: source)
+        let staging = makeStagingURL()
+        defer { try? FileManager.default.removeItem(at: staging) }
+        let package = try stagePackage(from: source, kind: kind, at: staging)
+        if let review {
+            guard package.manifest == review.manifest, package.signature == review.signature else {
+                throw PlaybackExtensionStoreError.untrusted("The package changed after it was reviewed.")
+            }
+        } else if case .adHoc = package.signature, !approvingAdHocDevelopment {
             throw PlaybackExtensionStoreError.developmentApprovalRequired
         }
-        let installed = try installedExtensionsSynchronously()
-        guard !installed.contains(where: {
-            $0.id == package.manifest.identifier || $0.packageURL.lastPathComponent ==
-                "\(package.manifest.identifier).\(Self.packageExtension)"
-        }) else {
-            throw PlaybackExtensionStoreError.duplicateIdentifier(package.manifest.identifier)
+        let identifier = package.manifest.identifier
+        let replacing = try installedPackage(replacedBy: identifier)
+        if replacing != nil, review?.replacing == nil {
+            throw PlaybackExtensionStoreError.duplicateIdentifier(identifier)
         }
-        let destination = directoryURL.appendingPathComponent(
-            "\(package.manifest.identifier).\(Self.packageExtension)", isDirectory: true
-        )
-        guard !FileManager.default.fileExists(atPath: destination.path) else {
-            throw PlaybackExtensionStoreError.duplicateIdentifier(package.manifest.identifier)
+        let destination = packageURL(for: identifier)
+        var status = stat()
+        let destinationExists = lstat(destination.path, &status) == 0
+        // Whatever the volume resolves the destination to must be the package checked
+        // above; never swap out something the user was not asked about.
+        if destinationExists, replacing == nil {
+            throw PlaybackExtensionStoreError.duplicateIdentifier(identifier)
         }
-        let staging = directoryURL.appendingPathComponent(
-            ".install-\(UUID().uuidString).\(Self.packageExtension)", isDirectory: true
-        )
-        defer { try? FileManager.default.removeItem(at: staging) }
         do {
-            try FileManager.default.copyItem(at: sourceURL, to: staging)
-            let copied = try verifyPackage(at: staging, requireDevelopmentApproval: false)
-            guard copied.manifest == package.manifest, copied.signature == package.signature else {
-                throw PlaybackExtensionStoreError.untrusted("The package changed while it was being copied.")
+            if !destinationExists {
+                try FileManager.default.moveItem(at: staging, to: destination)
+            } else if status.st_mode & S_IFMT == S_IFDIR {
+                // Swapping leaves the replaced package at the staging path for removal.
+                guard renamex_np(staging.path, destination.path, UInt32(RENAME_SWAP)) == 0 else {
+                    throw PlaybackExtensionStoreError.ioFailure(String(cString: strerror(errno)))
+                }
+            } else {
+                try FileManager.default.removeItem(at: destination)
+                try FileManager.default.moveItem(at: staging, to: destination)
             }
-            try FileManager.default.moveItem(at: staging, to: destination)
         } catch let error as PlaybackExtensionStoreError {
             throw error
         } catch {
             throw PlaybackExtensionStoreError.ioFailure(error.localizedDescription)
         }
         if case .adHoc(let hash) = package.signature {
-            setDevelopmentHash(hash, for: package.manifest.identifier)
+            setDevelopmentHash(hash, for: identifier)
         } else {
-            setDevelopmentHash(nil, for: package.manifest.identifier)
+            setDevelopmentHash(nil, for: identifier)
         }
-        setEnabledIdentifier(package.manifest.identifier, enabled: true)
+        setEnabledIdentifier(identifier, enabled: true)
         defaults.set(true, forKey: Self.restartRequiredKey)
-        Self.logger.info("Installed extension \(package.manifest.identifier, privacy: .public)")
+        Self.logger.info(
+            "\(replacing == nil ? "Installed" : "Replaced", privacy: .public) extension \(identifier, privacy: .public)"
+        )
         return PlaybackExtensionRecord(
-            id: package.manifest.identifier, displayName: package.manifest.displayName,
+            id: identifier, displayName: package.manifest.displayName,
             version: package.manifest.version, packageURL: destination, isEnabled: true
         )
+    }
+
+    private enum PackageSource {
+        case directory
+        case archive
+    }
+
+    private func packageSource(at url: URL) throws -> PackageSource {
+        guard url.pathExtension == Self.packageExtension else {
+            throw PlaybackExtensionStoreError.invalidPackage("Extension packages must end in .\(Self.packageExtension).")
+        }
+        var status = stat()
+        guard lstat(url.path, &status) == 0 else {
+            throw PlaybackExtensionStoreError.invalidPackage("The extension package could not be read.")
+        }
+        switch status.st_mode & S_IFMT {
+        case S_IFDIR: return .directory
+        case S_IFREG: return .archive
+        default:
+            throw PlaybackExtensionStoreError.invalidPackage(
+                "The extension package must be a package file or a regular directory bundle."
+            )
+        }
+    }
+
+    /// Copies or expands the source into `staging` and verifies the result there, so
+    /// the installed bytes are the verified bytes.
+    private func stagePackage(from source: URL, kind: PackageSource, at staging: URL) throws -> VerifiedPackage {
+        switch kind {
+        case .directory:
+            let original = try verifyPackage(at: source, requireDevelopmentApproval: false)
+            do {
+                try FileManager.default.copyItem(at: source, to: staging)
+            } catch {
+                throw PlaybackExtensionStoreError.ioFailure(error.localizedDescription)
+            }
+            let copied = try verifyPackage(at: staging, requireDevelopmentApproval: false)
+            guard copied.manifest == original.manifest, copied.signature == original.signature else {
+                throw PlaybackExtensionStoreError.untrusted("The package changed while it was being copied.")
+            }
+            return copied
+        case .archive:
+            try PlaybackExtensionArchive.extract(source, into: staging, limits: archiveLimits)
+            return try verifyPackage(at: staging, requireDevelopmentApproval: false)
+        }
+    }
+
+    /// Returns the installed package that installing `identifier` would replace: one
+    /// with exactly that identifier and name, or a damaged one with exactly that name.
+    /// Anything else that matches ignoring case is refused, because the Extensions
+    /// folder is normally on a case-insensitive volume, where such a name is the same
+    /// path.
+    private func installedPackage(replacedBy identifier: String) throws -> PlaybackExtensionRecord? {
+        let name = packageURL(for: identifier).lastPathComponent
+        let installed = try installedExtensionsSynchronously()
+        let colliding = installed.filter {
+            $0.packageURL.lastPathComponent.caseInsensitiveCompare(name) == .orderedSame
+                || ($0.error == nil && $0.id.caseInsensitiveCompare(identifier) == .orderedSame)
+        }
+        guard colliding.allSatisfy({
+            $0.packageURL.lastPathComponent == name && ($0.error != nil || $0.id == identifier)
+        }) else {
+            throw PlaybackExtensionStoreError.duplicateIdentifier(identifier)
+        }
+        return colliding.first
+    }
+
+    private func packageURL(for identifier: String) -> URL {
+        directoryURL.appendingPathComponent("\(identifier).\(Self.packageExtension)", isDirectory: true)
+    }
+
+    private func makeStagingURL() -> URL {
+        directoryURL.appendingPathComponent(".install-\(UUID().uuidString).\(Self.packageExtension)", isDirectory: true)
     }
 
     private func setEnabledSynchronously(_ enabled: Bool, for identifier: String) throws {

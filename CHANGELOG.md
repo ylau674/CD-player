@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-04
+
+### Added
+
+- Playback extensions can be distributed as a single `.cdplayerext` file: an
+  LZFSE-compressed Apple Archive of the signed bundle. The store expands only
+  directories and regular files under `Contents/`, with fixed modes and no
+  links, owners, flags or extended attributes, within size and entry limits,
+  then verifies the expanded bundle before installing it. Bundle folders still
+  install as before.
+- Installing another build of an installed extension replaces it in place
+  after a confirmation that names both versions, with an atomic swap, instead
+  of requiring removal first.
+  The store reviews a package before installing it and refuses one that
+  changed after its review.
+- Drop a `.cdplayerext` file or folder onto the Playback Extensions window to
+  install it. The app declares the CD Player Playback Extension type.
+
 ## [1.5.1] - 2026-12-04
 
 ### Fixed
@@ -443,7 +461,8 @@ BDR-XS07U USB drive.
   - the full [behaviour specification and development log](docs/DEVELOPMENT_LOG.md).
 - A GitHub Actions workflow that runs the offline test suite on macOS.
 
-[Unreleased]: https://github.com/ylau674/CD-player/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/ylau674/CD-player/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/ylau674/CD-player/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/ylau674/CD-player/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/ylau674/CD-player/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/ylau674/CD-player/compare/v1.4.0...v1.4.1

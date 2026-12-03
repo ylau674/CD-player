@@ -21,8 +21,10 @@ concealment instead of noisy re-reads.
 is attached, so the display reads NO DRIVE. The meters stay dark while
 stopped.*
 
-**Status:** [Version 1.5.1 is released](https://github.com/ylau674/CD-player/releases/tag/v1.5.1).
-It fixes an empty Settings window that 1.5.0 opened at launch.
+**Status:** [Version 1.6.0 is released](https://github.com/ylau674/CD-player/releases/tag/v1.6.0).
+It installs playback extensions from a single `.cdplayerext` file and updates
+an installed extension in place. Version 1.5.1 fixed an empty Settings window
+that 1.5.0 opened at launch.
 Versions through 1.4.1 were hardware-checked on one Mac with a Pioneer
 BDR-XS07U drive. Tested
 outputs include the built-in
@@ -36,6 +38,11 @@ See the [changelog](CHANGELOG.md), [audio-output validation record](docs/AUDIO_O
 [audio-level validation record](docs/AUDIO_LEVELS_ROADMAP.md),
 [HDCD validation record](docs/HDCD_ROADMAP.md)
 and [known limitations](#known-limitations).
+
+Version 1.6.0 installs a playback extension from a single `.cdplayerext` file,
+and installing another version over an installed extension replaces it after
+confirmation.
+You can also drop the file onto the Manage Playback Extensions window.
 
 Version 1.5.0 makes playback sources modular. CD audio plays through a plug-in
 bundled inside the app, and optional playback extensions can be installed per
@@ -167,7 +174,8 @@ hardware results and the remaining limitations are in the
     Play to probe only the bounded Master TOC signature. A confirmed SACD
     needs an optional SACD playback extension; without an enabled one the app
     shows `EXTENSION REQUIRED`. Install and manage extensions from CD Player ›
-    Manage Playback Extensions. Changes apply after restarting; extensions
+    Manage Playback Extensions: choose or drop a single `.cdplayerext` file,
+    and install another version over it to replace it. Changes apply after restarting; extensions
     must have a valid signature. Release requires the app's developer Team
     ID; Debug also accepts explicitly approved, pinned ad-hoc development
     builds. Track controls stay disabled until an extension validates the
@@ -292,8 +300,8 @@ runtime and an ad-hoc signature. It verifies the build, including that the app
 contains no other architecture and embeds its CD playback plug-in, and writes
 `build/packages/CDPlayer-<version>-macOS.zip`. Install by dragging
 `CDPlayer.app` from the ZIP into `/Applications`.
-The [1.5.1 release ZIP](https://github.com/ylau674/CD-player/releases/download/v1.5.1/CDPlayer-1.5.1-macOS.zip)
-and the previous [1.5.0 release ZIP](https://github.com/ylau674/CD-player/releases/download/v1.5.0/CDPlayer-1.5.0-macOS.zip)
+The [1.6.0 release ZIP](https://github.com/ylau674/CD-player/releases/download/v1.6.0/CDPlayer-1.6.0-macOS.zip)
+and the previous [1.5.1 release ZIP](https://github.com/ylau674/CD-player/releases/download/v1.5.1/CDPlayer-1.5.1-macOS.zip)
 are available on GitHub. Compare each SHA-256 with the digest on its release
 page; see [security](SECURITY.md).
 
