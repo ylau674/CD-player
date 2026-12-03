@@ -6936,7 +6936,7 @@ Validation:
   ZIP SHA-256 is
   `a69ceec225ce0134954480b89e822591cdeac630507d49002314c319b6232788`.
 
-## Version 1.5.0 live acceptance (2026-12-03)
+## Version 1.5.0 live acceptance and publication (2026-12-03)
 
 The owner tested the exact packaged ZIP above, extracted locally (not installed
 in `/Applications`), on a Pioneer BDR-XS07U with a pressed 4-track, 21:01 CD.
@@ -6958,5 +6958,11 @@ During Pause the output remained at 44.1 kHz. A targeted retest confirmed
 48 kHz before Play and immediately after Stop; Eject and Quit also left the
 output at 48 kHz. No system volume or mute setting was changed.
 
-Offline tests, package verification and live acceptance are complete. PR
-review, merge, tag and publication remain pending.
+Offline tests, package verification and live acceptance are complete. PR #11
+was merged as `0640078`; its post-merge main CI run (47061930408) passed.
+Annotated tag `v1.5.0` points to version commit `566df0b`. The release is
+published as Latest at
+https://github.com/ylau674/CD-player/releases/tag/v1.5.0. GitHub reports the
+uploaded ZIP digest as
+`sha256:a69ceec225ce0134954480b89e822591cdeac630507d49002314c319b6232788`,
+matching the tested local package.
