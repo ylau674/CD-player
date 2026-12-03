@@ -179,8 +179,10 @@ The earlier, separate [disc probe](../Tools/cdprobe/cdprobe.c) is unchanged.
   blocked drive read; that wait stays off the main/cooperative threads.
 - Display time follows frames submitted by the callback, not source read-ahead.
   It is not a measurement of acoustic latency.
-- Pause, eject, end-of-disc, normal window close, and quit stop the producer,
-  detach the callback, restore any rate Play changed, and release the output.
+- User Pause stops the producer and detaches the callback, but keeps the
+  configured source rate and stream formats for resume. Stop, eject,
+  end-of-disc, normal window close, output changes and quit restore what
+  playback changed and release the output.
   Stop first closes an atomic output gate, so the next callback is silent
   without waiting for a blocked worker. Already submitted hardware samples
   cannot be retracted. Cancelled or superseded starts cannot reopen that gate.
@@ -224,8 +226,8 @@ speakers. Hover over it for the device name and its current rate.
 - Click the lit icon to restore the rate it replaced. If no earlier rate is
   known, it restores 48 kHz. After an interrupted run, a saved original rate is
   restored automatically at launch or when its output reconnects.
-- Left dimmed, nothing changes: Play still sets 44.1 kHz, and Pause, Stop, the
-  end of the disc and quit restore the earlier rate.
+- Left dimmed, Play sets the source rate. User Pause retains it; Stop, eject,
+  output changes, the end of the disc and quit restore the earlier rate.
 - Quit restores a rate the switch set, as it does after playback.
 - The icon is lit during playback, which always runs at 44.1 kHz, and cannot be
   clicked until playback pauses or stops. It also cannot be clicked while
@@ -6608,3 +6610,294 @@ bit-exact.
 exact Float32 output, rate-scaled meter slots and 24-bit peaks, data-sector
 offsets and invalid or short reads, and DVD and Blu-ray speed requests on a
 descriptor that is not a drive.
+
+## M11.1 playback source contract (2026-11-30)
+
+Started host work based directly on the public CD-only 1.4.1 `main`.
+
+Added the `PlaybackSourceABI` C product with version 1.0 structures,
+provider callbacks, opaque source handles, fixed-width PCM/timeline data,
+read-only host sector services, cancellation and ABI-size validation. The
+parallel Swift contracts define media generations, provider match results,
+source capabilities, exact PCM representation, contiguous timeline frames,
+typed failures, and provider/source lifecycle calls. The format rules retain
+CD signed Int16 and define 24 valid bits left-aligned in signed Int32.
+
+Added fake-backed tests for compatible/incompatible ABI descriptors, valid
+and invalid formats/timelines, bounded reads, short-read progress, exact EOF,
+seeks, cancellation, stale media, cleanup following a prepare failure, and
+repeated stop/re-prepare.
+
+Validation: `swift test --package-path Packages/CDKit` passed (476 CDKit and
+29 AudioCheck tests), both normally and with `--sanitize=address` and
+`--sanitize=thread`; the focused contract suite passed all 8 tests. No drive,
+Core Audio output or plug-in loader is used. The production CD source and
+player lifecycle are unchanged.
+
+## M11.2 host-owned media identification (2026-11-30)
+
+Connected optical registry snapshots to the M11 playback-media contract.
+`MacOpticalDriveService` now attaches host-generated media UUIDs and
+per-drive generations that stay stable across refreshes and advance when a
+media object changes or is removed and reinserted. The facts include the
+metadata-supported coarse kind, audio-track count, mounted state and ejectable
+state. The registry now distinguishes DVD/Blu-ray/non-CD optical media from a
+blank CD while preserving the existing user-facing status.
+
+Identification is metadata-only. Loading, malformed and otherwise uncertain
+media are reported as `unknown`; DVD/Blu-ray metadata does not prove a disc is
+an SACD. No sector I/O, mount, playback or probe was added. Any future
+SACD-identification probe remains host-owned and must occur after the user
+presses Play.
+
+Fake-backed tests cover stable facts across refresh, media classification,
+track counts, replacement generations and reinsertion. Validation:
+`swift test --package-path Packages/CDKit` passed (479 CDKit and 29 AudioCheck
+tests), as did the AddressSanitizer and ThreadSanitizer runs with the same
+counts. `xcodegen generate` and the Debug app build succeeded. No live drive
+or audio output was used.
+
+## M11.3 bundled CD source through the contract (2026-11-30)
+
+The CD Audio source now plays through the M11 playback-source contract. The
+owner chose host-owned read recovery and static linking:
+
+- **Contract 1.1.** The C ABI moved to version `0x00010001` (still an exact
+  match, because nothing has shipped against 1.0). Source reads receive a
+  host-owned `CDPReadRequestV1` with buffer depth, buffering and
+  begins-playback state, and must pass that same request to host reads made for
+  them. Read results carry the timeline track, concealed source units and an
+  unverified flag. New typed errors are access refused, media gone, medium
+  error and unsupported service. Two optional host services were added: the
+  verified CD table of contents, and recovered CD audio reads of 1–33 whole
+  sectors inside one audio track. The Swift contract mirrors all of this
+  (`PlaybackReadContext`, `PlaybackCDTableOfContents`, `PlaybackCDAudioBlock`,
+  `PlaybackReadFailure`).
+- **Host keeps recovery.** `DiscSessionPlaybackHost` serves the session's
+  verified TOC and media facts and routes recovered reads through
+  `DiscSession.readForProducer`. Retry policy, C2 concealment, drive speed,
+  overlap reads, sector bounds and the raw device all stay in the host. Raw
+  `readSectors` is refused with `unsupportedHostService`, so the provider never
+  sees raw sectors.
+- **Provider.** The CD provider builds its timeline only from the host TOC,
+  applies the same frame-to-sector arithmetic as before (at most 33 sectors,
+  clipped at track ends) and does not reference `DiscSession`. It was first a
+  linked Swift `BundledCDPlaybackModule`; it is now the C plug-in described
+  under Packaging.
+- **Shared producer.** `PlaybackSourcePCMAdapter` presents any contract source to
+  the existing C producer. Buffering, pacing, HDCD eligibility and the error
+  surface stay there. Typed failures map back to the same `CDReadError` kinds,
+  messages and system codes, so `CD_DISC_REFUSED`, `CD_DISC_GONE`,
+  `CD_DISC_READ_ERROR`, `CD_DISC_FAILED` and `CD_PRODUCER_ERROR` messages are
+  unchanged. Cancellation still reaches the session through the context.
+  `DiscPCMSource(session:readPacing:)` (now throwing) wraps the provider for
+  the engine. Four-channel discs still reach C's `CD_FORMAT_UNAVAILABLE`
+  refusal unchanged, without opening a source.
+
+**Packaging (owner decision, 2026-12-01).** An offline spike on macOS 27.2.1
+(26B131) showed that a hardened-runtime, ad-hoc-signed host cannot `dlopen` an
+ad-hoc-signed plug-in ("mapping process and mapped file (non-platform) have
+different Team IDs"). The owner chose to turn off library validation, to make
+the plug-in a thin C provider with no Swift or CDKit code, and to refuse
+playback, with no built-in fallback, if the plug-in is missing or refused.
+
+- `CDAudioProvider` (`Packages/CDKit/Sources/CDAudioProvider`, C only) is
+  built by its own `project.yml` bundle target and embedded and signed into
+  `Contents/PlugIns/CDAudioProvider.bundle`. It exports only
+  `cdplayer_source_provider_v1` and reads through `read_cd_audio`.
+- `App/CDPlayer.entitlements` adds
+  `com.apple.security.cs.disable-library-validation`; the hardened runtime
+  stays on.
+- `PlaybackPlugInLoader` replaces the kernel's check. It refuses paths that
+  resolve outside `PlugIns`, then requires a strictly valid plug-in signature,
+  the app's strict nested-code seal over it, and a matching team identifier
+  before `dlopen(RTLD_NOW | RTLD_LOCAL)` and the descriptor checks. It loads on
+  first Play only, caches a success and never unloads. Refusals show "The CD
+  playback plug-in is missing.", "…is not signed with this app." or "…cannot
+  be loaded." and log the detail under `PlugIns`. A window remains between
+  the check and `dlopen`; exploiting it needs write access to the app bundle.
+- `CPlaybackSourceProvider`/`CPlaybackSource` wrap the C table (calls
+  serialized, one reused read buffer, idempotent close) and `CHostBridge`
+  passes the host services as C callbacks, accepting a CD read only for the
+  active request. Errors cross both ways with their code, message and system
+  code, so the producer's error surface is unchanged.
+- `AudioCheck` and the tests link the same C provider through
+  `PlaybackPlugIns.linkedProvider`. `Tools/package-release.sh` now refuses a
+  release without the plug-in's entry point or the entitlement and verifies
+  with `--deep`.
+
+Offline loader check on the Debug build (a harness app with the same layout
+and signing, no disc access): the genuine plug-in loaded in about 20 ms;
+without the entitlement, `dlopen` was refused ("different Team IDs"); a byte
+changed after signing failed the plug-in signature (`-67061`); a changed and
+validly re-signed plug-in failed the app's seal (`-67021`); a removed plug-in
+reported "missing".
+
+Tests: a parity oracle copies the pre-M11.3 session reader and compares it
+with the contract path on twin fake discs, under `.singlePass` and `.retry`.
+The fake discs have C2-flagged bytes, an unreadable sector, data-track and
+session gaps, seeks, out-of-range requests, removal and closure. The test
+compares samples, track numbers, concealed counts, unverified flags, error
+codes and messages, and the exact raw-read sequence. Temporarily dropping the
+concealed count made it fail under both policies. Other tests cover
+cancellation forwarding, provider/host refusals (stale media, non-audio
+media, raw sectors, oversize and out-of-track reads, read before prepare), the
+four-channel refusal and the ABI 1.1 struct layouts. With the C plug-in, the
+parity and refusal tests run through the linked C provider, and new tests
+cover descriptor refusals, loader refusals (no `PlugIns`, missing bundle,
+symlink escapes, a signature refusal that stops before `dlopen`, an unsigned
+bundle under the real check), the C error round trip and UTF-8-safe message
+truncation.
+
+Validation: `swift test --package-path Packages/CDKit` passed (485 CDKit and 29
+AudioCheck tests), as did the AddressSanitizer and ThreadSanitizer runs with the
+same counts. `xcodegen generate`, the Debug app build and
+`codesign --verify --deep --strict` succeeded. After the plug-in change, the
+suite passed with 491 CDKit and 29 AudioCheck tests, normally and under both
+sanitizers; the Debug build embeds the plug-in, carries the entitlement and
+passes `codesign --verify --deep --strict`.
+
+**Live check (2026-12-01, owner-approved, before the C plug-in).** The owner connected the Pioneer
+BDR-XS07U and inserted a pressed 9-track audio CD (62:00, lead-out 279016,
+no pre-emphasis). The Release `AudioCheck`, built from this change, ran
+`--disc 4295549674 --activate-silent` on the MacBook Pro Speakers with the app's
+defaults: HDCD decoding on, steady pacing, single-pass reads.
+
+The first two attempts stopped before any disc read because the output was
+already running. The second time `com.apple.WebKit.GPU` held it; the owner
+closed that audio, and the check refused rather than interrupting it, as
+designed. The third run passed every segment. Each rendered checksum equalled
+the checksum of independent raw reads made through `DiscSession.read`, which
+bypass read recovery and the contract path:
+
+| Segment | Frames | Checksum | First audio |
+|---|---:|---|---:|
+| start | 265,216 | `d9e6914e1a86670a` | 3,466 ms |
+| seek | 221,184 | `05b7be9c46b12605` | 771 ms |
+| track boundary | 178,176 | `758797ce7aaf464f` | 824 ms |
+| pause | 222,208 | `7818c4dca21b8057` | 880 ms |
+| resume | 221,184 | `b2b3a69a985069f8` | 512 ms |
+| end of disc | 220,500 | `acdc840276636c39` | 875 ms |
+
+No HDCD packets were found, and output was 32-bit physical at 44.1 kHz with zero
+output samples. The pause held at frame 1,545,208 for 0.5 s with the output
+idle. Steady pacing made 1,230 raw reads (29,275,344 bytes in 31.321 s,
+934.7 kB/s, checksum references included) and consumed 30.12 s of disc PCM.
+The output rate (48 kHz), ownership and idle state were restored, as was the
+drive speed (4,233 kB/s, verified). No system volume or mute setting changed.
+This disc is not HDCD, so live HDCD decoding through the contract path was not
+exercised here.
+
+
+## M11.4 host SACD identification and provider routing (2026-12-01)
+
+SACD playback is routed through the playback-source contract. The host keeps
+only identification and sector access; stereo-area TOC parsing, timeline
+construction and PCM conversion belong to an optional provider, developed
+privately as an extension and not part of this repository.
+
+`SACDDiscSession` is host-owned and opens `/dev/rdiskN` read-only only after
+Play. It performs a bounded Master TOC signature probe at sectors 510, 520 and
+530, requests the reported minimum data-disc speed before provider reads and
+restores it on close. `SACDSessionPlaybackHost` checks confirmed media
+identity and bounds each provider sector read against the actual media size.
+Registry detection remains metadata-only. A non-SACD candidate is rejected as
+`NOT AUDIO CD`; confirmed SACD media without an enabled provider reports
+`EXTENSION REQUIRED` and neither negotiates an output nor starts playback.
+
+`PlayerModel` asks the provider factory for 44.1 kHz first, to learn whether
+any provider supports the disc, then for 88.2 kHz when the selected output
+supports that native rate. Provider source opening and blocking reads remain
+off the main actor, with cancellation checked around host reads. The common
+engine and producer keep output setup, buffering, pacing and the HAL
+callback. A source that declares long-read-stall tolerance stays in
+`BUFFERING` while a kernel read is outstanding instead of failing after
+10 seconds without progress.
+
+Medium errors on SACD data reads are not retried by the app under either
+`.singlePass` or `.retry`. `PlayerModel` keeps one unreadable-range record per
+drive, tied to the registry ID of the disc in it, and passes it to each
+session. Stop, the disc ending, a playback error, a drive switch and sleep keep
+the record, so the next Play reports a known bad range as a medium error
+without asking the drive again. Eject, removal, replacement or reconnection
+under a new registry ID starts afresh.
+
+`PlaybackSourceContractError` is a `LocalizedError`; a provider's
+`unsupportedMedia` refusal reads "CD Player cannot play this disc's audio
+format."
+
+Offline tests use a fake provider for open-on-Play only, the 88.2/44.1 kHz
+rate choice, the retained timeline after Stop, the disc-scoped unreadable
+record and the refusal message, alongside the host probe, session bounds,
+speed restore and cancellation tests.
+
+## M11.5 extension store and management (2026-12-01)
+
+ABI 1.2 adds the confirmed-SACD media kind, sector count and host-selected
+PCM rate. The app uses an asynchronous `PlaybackExtensionStore` provider
+factory, keeping signature checks, filesystem work and `dlopen` on the
+store's serial utility queue rather than the main actor.
+
+The store validates the strict manifest schema, identifier, semantic version,
+ABI, executable and notice paths, bundle metadata, symlinks, executable
+permissions and code signatures. Installation stages and revalidates the
+copied package before moving it into
+`~/Library/Application Support/CDPlayer/Extensions/`. The manager UI installs
+through an open panel, lists enabled and invalid bundles, toggles, removes,
+reports errors and displays the restart requirement. The process refuses to
+load after changes until relaunch; loaded libraries are never hot-unloaded.
+While a change awaits relaunch, Play reports "Restart CD Player to apply
+extension changes."
+
+The owner chose to keep `disable-library-validation`, with strict host-side
+signature checks. Release requires the extension and app to carry the same
+nonempty Team ID. Debug can opt into ad-hoc development packages: both host
+and extension must be genuinely ad-hoc signed and pass strict validation, the
+user approves native-code execution, and the approved code-directory hash is
+pinned. Listing, enabling and first loading reject an unapproved or re-signed
+package; removal revokes the approval. Release compiles the exception out.
+The pins are user-writable preferences, not protection against someone who can
+replace both preferences and package, and none of these checks is equivalent
+to kernel library validation.
+
+`Tools/package-release.sh` accepts `SIGNING_IDENTITY` to sign the app with a
+Team ID; its default remains ad hoc. Offline tests cover staged installation,
+duplicate IDs, ABI and path rejection, Team-ID and signature refusal,
+development approval and pinning, re-signing, enable/disable, removal,
+restart gating, absence of an enabled provider and removal of a symlink
+without touching its target.
+
+## Pause retains the output rate (2026-12-02)
+
+User Pause now stops the C render/producer workers and releases the ring's
+storage while retaining the selected output's source rate, stream formats
+and restoration state. Resume validates the retained configuration before
+reusing it. Stop, output change, end-of-disc and Quit release it and restore
+playback's changes. Sleep and the explicit output-rate control retain their
+existing policies. The Swift engine/worker/driver layers expose a distinct
+Pause operation, and the player tracks retained paused-output ownership. No
+new work runs in the HAL callback.
+
+Playback totals now append unread ring frames, so live checks can measure
+read-ahead depth at lifecycle boundaries without callback logging. The ring
+stays at 661,500 frames: 15 seconds at 44.1 kHz and 7.5 seconds at 88.2 kHz.
+Offline tests cover Pause versus Stop, paused output changes, cancellation,
+ring/callback behaviour and 24-bit timelines at both rates.
+
+## Extension host branch (2026-12-03)
+
+`m11-extension-host` collects M11.1 to M11.5 and the Pause rate retention for
+the public repository, stacked on the generic 24-bit PCM path. It contains the
+versioned C ABI, the bundled CD plug-in, the extension store and manager,
+host-owned SACD identification with `EXTENSION REQUIRED`, and provider routing.
+It contains no SACD area parsing, DSD conversion, extension package or
+extension packaging script; that extension is developed privately and is not
+distributed. Without an installed extension, a confirmed SACD reports
+`EXTENSION REQUIRED` and CD playback is unchanged.
+
+Validation: `swift test --package-path Packages/CDKit` passed (527 CDKit and
+29 AudioCheck tests), both normally and with `--sanitize=address` and
+`--sanitize=thread` (`--no-parallel`). `xcodegen generate` and the Debug
+`xcodebuild … build` and `build-for-testing` succeeded; the app bundle
+contains only `CDAudioProvider.bundle`. No disc, drive or audio output was
+used, and the native UI tests were built but not run.

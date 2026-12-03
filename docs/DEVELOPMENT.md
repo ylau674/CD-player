@@ -44,10 +44,13 @@ changing build settings, edit `project.yml` and run `xcodegen generate` again.
 Files inside `Packages/CDKit` are picked up by Swift Package Manager
 automatically.
 
-There are no secrets, signing certificates or third-party packages to install.
+There are no secrets or third-party packages to install, and Debug
+development needs no signing identity. Installing a Release playback
+extension requires a Team-ID-signed app, built with a valid signing identity
+in the keychain, and an extension signed with the same Team ID.
 The pinned BSD-licensed libhdcd C source is vendored in
 `Packages/CDKit/Sources/HDCD`, including its `LICENSE` and `AUTHORS`. The app
-is signed ad hoc (`CODE_SIGN_IDENTITY "-"`) on every machine.
+is signed ad hoc (`CODE_SIGN_IDENTITY "-"`) by default.
 
 ## Daily commands
 
@@ -63,6 +66,7 @@ is signed ad hoc (`CODE_SIGN_IDENTITY "-"`) on every machine.
 | Generate the Xcode project | `xcodegen generate` |
 | Debug app | `xcodebuild -project CDPlayer.xcodeproj -scheme CDPlayer -configuration Debug -derivedDataPath build build` |
 | Release ZIP | `./Tools/package-release.sh` |
+| Team-ID-signed Release ZIP | `SIGNING_IDENTITY="Developer ID Application: …" ./Tools/package-release.sh` |
 | Live logs | `log stream --level info --predicate 'subsystem == "io.github.ylau674.CDPlayer"'` |
 | Sleep assertion while playing | `pmset -g assertions \| grep "Playing an audio CD"` |
 | Pending rate-recovery record | `defaults read io.github.ylau674.CDPlayer ChangedOutputRates` |
@@ -103,6 +107,49 @@ The CPU optimization work is recorded in the
 Release measurements are 60-second samples on the owner's Mac; they require
 owner approval and the owner performs all playback actions. Never change
 system volume or mute for a CPU measurement.
+
+### Playback extension development
+
+Optional playback extensions are separately built `.cdplayerext` packages
+that implement the [playback source contract](PLAYBACK_SOURCE_ABI.md). None
+is included in this repository; the SACD extension is developed privately.
+
+In the built Debug app, choose **CD Player > Manage Playback Extensions >
+Install**, select the package and, for an ad-hoc development build, choose
+**Install and Trust This Build**. Restart the app after installation. The app
+copies the package to `~/Library/Application Support/CDPlayer/Extensions/`,
+not into its app bundle. Until that relaunch, the manager shows the restart
+notice, the extension is not loaded, and Play reports "Restart CD Player to
+apply extension changes." Enable/disable and removal also require restart;
+loaded code is never hot-unloaded. Do not launch playback or perform a live
+check without owner approval.
+
+The Debug-only exception requires valid ad-hoc signatures on both the app and
+extension. Approval pins the package's code-directory hash; changed or
+re-signed builds are rejected on listing, enabling and first load. Only the
+extension is pinned, so rebuilding the ad-hoc Debug app keeps the approval.
+To update the extension, remove the installed copy, install the new package,
+approve it and restart. Unsigned or modified signed content is still refused.
+Ad-hoc signing does not identify the publisher: approve only your own build or
+code you trust. Pins live in user preferences and are not a security boundary
+against an actor able to replace both preferences and installed files.
+
+An extension that reuses the host's Swift code must build it in its own
+package graph with SwiftPM module aliases, so the host and extension do not
+register duplicate Swift/Objective-C runtime classes. Do not add such a
+package to the app's Xcode project: Xcode can propagate its aliases to the
+host's package graph.
+
+Performance results must identify the configuration and actual compiler
+optimization flags for both the host and extension. An optimized Debug
+development build still uses the Debug trust policy; it is not signed
+Release certification.
+
+Release compiles out the development exception, even if an opt-in is
+requested; a Release extension must carry the app's nonempty Team ID. The app
+retains `disable-library-validation`; the host-side signature, Team-ID and
+development-pin checks are not equivalent to keeping kernel library
+validation enabled.
 
 ## Hardware checks
 
@@ -261,8 +308,17 @@ Devices are matched by UID and streams by direction/starting channel, not
 ephemeral Core Audio object IDs. Reusing the baseline as the observed capture,
 older captures, duplicate identities and unknown JSON schema versions fail.
 
-Apply this strict comparison to normal Pause, Stop, disc-end and quit
-scenarios. A failed start can be checked against its baseline without a
+Apply this strict comparison to Stop, disc-end and quit scenarios. User
+Pause retains the source rate and stream formats while stopping rendering;
+its snapshot should show that retained configuration, not the pre-Play rate.
+The playback totals log includes the unread ring frame count at the lifecycle
+boundary; divide by the source rate for seconds of read-ahead. This is a point
+measurement, not the minimum ring fill throughout a run.
+The host's fixed 661,500-frame capacity is 15 seconds at 44.1 kHz and
+7.5 seconds at 88.2 kHz. The `during` and `crashed` snapshot comparisons
+above expect CD's 44.1 kHz; use source-aware rate/format expectations for
+SACD playback and Pause rather than treating those modes as 88.2 kHz checks.
+A failed start can be checked against its baseline without a
 successful during sample. Actual same-position output moves and tests that
 deliberately change external settings, take hog ownership, or remove a device
 need scenario-specific expectations; this strict single-output comparator
@@ -589,9 +645,10 @@ Next:
   confirm peak restoration and bit-exact agreement with FFmpeg; the CD-RW also
   played audibly in the app with HDCD shown. Live
   verification with real-program HDCD whose musical peaks are lifted by Peak
-  Extend remains follow-up work. M7 (MQA-CD) remains a draft. M10 (SACD) is a
-  draft whose feasibility spike passed; it is being evaluated privately, with
-  no release planned. See below.
+  Extend remains follow-up work. M7 (MQA-CD) remains a draft. M10 (SACD)
+  playback is developed privately as an optional extension, with no release
+  planned; this repository contains only the host side described below. See
+  the [SACD roadmap](SACD_ROADMAP.md).
 
 Possible next features (not agreed):
 
@@ -600,14 +657,24 @@ Possible next features (not agreed):
   output; the app itself does not decode MQA. See the
   [MQA-CD roadmap](MQA_CD_ROADMAP.md) (draft; scope confirmed, implementation
   not yet approved).
-- SACD: play SACD images burned to DVD±R or BD-R (stereo area). The app
-  converts their DSD to 24-bit, 88.2 kHz PCM with its own filter; pressed
-  SACDs can't be read by computer drives. See the
-  [SACD roadmap](SACD_ROADMAP.md) (draft M10; scope confirmed, plain-DSD
-  decoding proven against FFmpeg; evaluated privately, no release planned).
 - CD-Text track titles, or an opt-in online metadata lookup.
 - Repeat and shuffle, and a remaining-time display.
 - Localization.
+
+The M11.1 playback-source contract and M11.2 host media-facts adapter are
+implemented. In M11.3, CD playback goes through the 1.1 contract: the CD
+provider is a C plug-in loaded from `Contents/PlugIns` after a signature-seal
+check (library validation is turned off for this), and the host keeps read
+recovery. A live silent check on a real CD matched independent raw-read
+checksums in all six segments. Optical metadata carries stable playback media
+identity and replacement generation. DVD/Blu-ray metadata does not identify an
+SACD. On explicit Play, the host now performs a bounded Master TOC signature
+probe; an optional extension owns stereo-area validation, the SACD timeline
+and its PCM source. M11.5 adds an optional extension manager and per-user
+package format. Release requires the same nonempty Team ID; Debug supports
+explicitly approved, pinned ad-hoc development packages. See the
+[playback-source contract](PLAYBACK_SOURCE_ABI.md) and
+[SACD roadmap](SACD_ROADMAP.md).
 
 Continuous integration runs the offline suite on GitHub's macOS runners
 ([.github/workflows/ci.yml](../.github/workflows/ci.yml)) for pushes to

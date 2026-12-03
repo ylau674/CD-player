@@ -14,5 +14,8 @@ struct CDPlayerApp: App {
                     appearance: appDelegate.appearance
                 )
             }
+        Window("Playback Extensions", id: "playback-extensions") {
+            PlaybackExtensionsView(manager: appDelegate.extensionManager)
+        }
     }
 }

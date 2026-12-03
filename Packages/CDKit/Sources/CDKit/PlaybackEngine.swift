@@ -88,11 +88,11 @@ public struct PlaybackSnapshot: Equatable, Sendable {
     /// Intentional HDMI/DisplayPort lead-in silence; source position does not advance.
     public let leadIn: Bool
     public let finished: Bool
-    /// Damaged physical sectors concealed in this playback run, counted once per LBA.
+    /// Damaged physical sectors concealed during this read; a replay may count them again.
     public let concealedSectors: UInt64
     /// Latched for the run when alignment or independent checking could not be established.
     public let unverified: Bool
-    /// Optional callback checksum, populated only for explicitly silent hardware validation.
+    /// Optional callback checksum, populated only when enabled for hardware validation.
     public let pcmChecksum: UInt64
     /// HDCD detection result for the loaded disc; this does not imply decoding is enabled.
     public let hdcdStatus: HDCDPlaybackStatus
@@ -137,6 +137,9 @@ public protocol PlaybackEngine: Sendable {
     /// Starts with the HDCD preference selected for this Play, track start or seek.
     func start(at frame: UInt64, on target: OutputTarget, decodeHDCD: Bool) async throws -> OutputInfo
     func snapshot() async throws -> PlaybackSnapshot
+    /// Stops rendering and reading while keeping the configured output for resume.
+    func pause() async throws -> PlaybackSnapshot
+    /// Stops playback, releases the output and restores changes made for playback.
     func stop() async throws -> PlaybackSnapshot
     /// Stops as `stop()` does before system sleep. Once sleep begins, macOS can hold an output change
     /// until wake, so a restore that does not finish sets `outputRestorePending` instead of throwing.
@@ -148,11 +151,12 @@ public extension PlaybackEngine {
     func start(at frame: UInt64, on target: OutputTarget, decodeHDCD: Bool) async throws -> OutputInfo {
         try await start(at: frame, on: target)
     }
+    func pause() async throws -> PlaybackSnapshot { try await stop() }
     func stopBeforeSleep() async throws -> PlaybackSnapshot { try await stop() }
 }
 
 /// Switches the output Play would use between the source's rate (44.1 kHz for an audio CD) and the rate
-/// it replaced, only while no playback holds the output, and puts back at quit every rate changed for the source.
+/// it replaced, only while playback is not running, and puts back at quit every rate changed for the source.
 public protocol OutputRateControl: Sendable {
     /// Restores only crash-recovery records, leaving rate changes made in this process alone.
     func recoverPendingRates() async throws

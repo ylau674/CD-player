@@ -2,10 +2,9 @@
 
 CD Player is a thin SwiftUI/AppKit app over a Swift package, `CDKit`, which
 contains all player logic. `CDKit` in turn sits on a small C library,
-`CDAudioCore`, for the parts that Swift cannot or should not do: the CD
-`ioctl`s and the real-time Core Audio path. The app target has almost no logic
-of its own. Everything below the window is testable offline with fake drives
-and engines.
+`CDAudioCore`, for the parts that Swift cannot or should not do: optical
+`ioctl`s and the real-time Core Audio path. The app target has almost no logic of its own. Everything below the window is
+testable offline with fake drives and engines.
 
 ```text
 ┌──────────────────────────── App (CDPlayer.app) ────────────────────────────┐
@@ -17,12 +16,14 @@ and engines.
 ┌───────────────────────────── CDKit (Swift) ────────────────────────────────┐
 │ PlayerModel (@MainActor) ─ transport, display clock, meter model, policy    │
 │   ├─ OpticalDriveService ← MacOpticalDriveService (IOKit + DiskArbitration)│
-│   │     ├─ OpticalRegistry / CDTableOfContents ─ TOC from registry metadata │
+│   │     ├─ OpticalRegistry / CD and SACD TOC parsers ─ registry + raw data  │
+│   │     └─ PlaybackMediaFacts ─ media ID and replacement generation         │
 │   │     └─ DiskEjectRequest ─ unmount (no force), then eject                │
-│   ├─ DiscSession (actor, own serial queue) ─ open, verify TOC, speed, reads │
+│   ├─ DiscSession / SACDDiscSession ─ host-owned open, checks, speed, reads  │
 │   │     ├─ DiscReadRecovery ─ C2-aware single pass (default) or retry       │
 │   │     └─ RawCDReader : CDSectorSource ─ read-only /dev/rdiskN             │
-│   ├─ PlaybackEngine ← CoreAudioPlaybackEngine (demo tones or DiscPCMSource)│
+│   ├─ PlaybackSourceProvider ─ bundled CD / optional SACD source             │
+│   ├─ PlaybackEngine ← CoreAudioPlaybackEngine (demo or contract PCM)       │
 │   ├─ AudioLevelSource ← CoreAudioLevelSource ─ atomic source-peak reads    │
 │   ├─ AudioLevelMeter ─ dBFS segments, fall and peak hold                   │
 │   ├─ OutputRateControl ← CoreAudioOutputRateControl ─ source-rate switch   │
@@ -44,10 +45,11 @@ and engines.
 
 | Target | Kind | Purpose |
 |---|---|---|
-| `CDPlayer` (`App/`) | macOS app | The window, display, buttons and menus. It creates one `PlayerModel` with the real services and calls `shutdown()` before quitting. |
-| `CDKit` | Swift library | The player model, drive discovery, disc sessions, read recovery, playback, wired-output discovery and selection, output-rate control, HDCD preference persistence and power handling. |
+| `CDPlayer` (`App/`) | macOS app | The window, display, buttons and menus. It creates one `PlayerModel` with the real services, manages the optional extension store, and calls `shutdown()` before quitting. |
+| `CDKit` | Swift library | The player model, drive discovery, host-owned CD and SACD sessions, CD read recovery, bounded SACD Master TOC identification, DVD/BD candidate classification, playback contract and host adapters, bundled CD playback provider, optional extension store, playback, wired-output discovery and selection, output-rate control, HDCD preference persistence and power handling. SACD area parsing and PCM conversion belong to an optional SACD extension, which is developed privately and not part of this repository. |
+| `PlaybackSourceABI` | C library product | Versioned C contract (1.2) for native playback providers, including CD Audio host services and confirmed SACD media facts. |
 | `HDCD` | C target | Pinned libhdcd decoder; source and BSD license are vendored under `Packages/CDKit/Sources/HDCD`. |
-| `CDAudioCore` | C library | Read-only CD and 2,048-byte data-sector I/O, Core Audio, PCM ring, demo tones, source peaks and producer-side HDCD integration; no Swift dependencies. |
+| `CDAudioCore` | C library | Read-only CD and 2,048-byte data-sector I/O, Core Audio, PCM ring, demo tones, source peaks and producer-side HDCD integration; an opt-in callback checksum supports audible validation without checksum work in ordinary playback; no Swift dependencies. |
 | `AudioCheck` | executable | Read-only discovery, inspection and configuration snapshots; offline before/during/after comparison; a separately activated silent disc pipeline, optionally targeting a wired `--output-uid` or with HDCD decoding off (`--hdcd-off`), that reports each run's HDCD state, physical output depth and rendered checksum; and a developer-only, read-only PCM capture of one track to a WAV file (`--capture-pcm`). |
 | `HDCDCheck` | developer executable | Converts interleaved S16LE PCM with the pinned libhdcd decoder for comparison with FFmpeg's `hdcd` filter, used by the temporary-sample check script; with `--seek-gaps`, measures how much audio passes between a decoder reset and the next HDCD packet. |
 | `OpticalCheck` | executable | A hardware check: drive and TOC listing, notification watching, a read check, and a deliberate eject. |
@@ -56,6 +58,111 @@ and engines.
 | `CDPlayerUITests` | XCTest | Native view tests for layout, scrolling, menu, accessibility, audio-level window sizing and when the meters measure, with hardware-free fixtures; also checks the About-panel credits against the vendored libhdcd licence. |
 | `Tools/cdprobe` | C tool | The original stand-alone, read-only probe for one disc, kept for reference. |
 | `Tools/check-hdcd-ffmpeg.sh` | shell script | Downloads an FFmpeg FATE HDCD sample into a temporary directory, compares decoded PCM byte for byte, and removes the sample and outputs on exit. |
+
+## Playback source boundary
+
+The `PlaybackSourceABI` product defines a C-only provider table and opaque
+source handles, with version and structure-size checks. Its contract fixes the
+media-generation token, host-owned read-only sector callback, source-rate PCM
+layout, contiguous transport timeline, bounded reads, cancellation and
+close-after-failure semantics. The corresponding Swift values and protocols
+in `CDKit` let host code and fakes exercise the contract without crossing the
+binary boundary with Swift objects.
+
+Version 1.1 added a host-owned read request on each source read, per-read
+track/concealment/unverified status, typed refused/gone/medium errors, and
+optional CD Audio host services: the verified table of contents, and recovered
+reads of 1–33 sectors inside one audio track. Version 1.2 adds confirmed-SACD
+media facts, sector count and the host-selected PCM output rate needed by the
+SACD provider.
+See [Playback source contract](PLAYBACK_SOURCE_ABI.md) for the rules.
+
+The optical host attaches a stable playback media ID and replacement
+generation to registry metadata, then maps it to the contract's coarse media
+kind without reading sectors. DVD/Blu-ray metadata alone cannot identify an
+SACD. After explicit Play, `SACDDiscSession` performs a bounded Master TOC
+signature probe; an installed SACD extension validates the stereo-area TOC
+and owns the playback timeline. Extensions are installed per user as
+`.cdplayerext` bundles; a confirmed SACD without an enabled extension reports
+`EXTENSION REQUIRED`.
+
+## CD playback plug-in
+
+CD playback goes through the playback-source contract, with the provider
+shipped as `Contents/PlugIns/CDAudioProvider.bundle`:
+
+- `CDAudioProvider` is a thin C provider (`Sources/CDAudioProvider`) with no
+  Swift or CDKit code. It exports only `cdplayer_source_provider_v1`, builds
+  the timeline from the host's verified table of contents and maps frames to
+  whole-sector reads of at most 33 sectors through the `read_cd_audio` host
+  service. It never sees `DiscSession` or the device.
+- `PlaybackPlugIns.bundledCDProvider()` (`PlaybackPlugIn.swift`) loads it the
+  first time Play needs it. `PlaybackPlugInLoader` refuses a bundle or
+  executable that resolves outside `PlugIns`, then checks with Security that
+  the plug-in's signature is valid, that the app's own signature (including
+  nested code) still seals it, and that both have the same team (both ad hoc
+  locally). Only then does it `dlopen` and validate the descriptor. A loaded
+  provider stays mapped. `CPlaybackSourceProvider`, `CPlaybackSource` and
+  `CHostBridge` wrap the C table, serialize calls and give the provider the
+  host services as C callbacks.
+- `DiscSessionPlaybackHost` supplies the host services from the open
+  `DiscSession`: media validation, the table and recovered audio through
+  `readForProducer`. Read recovery, retry policy, C2 concealment, drive speed
+  and the raw device stay in the host. Raw sector reads are refused.
+- `PlaybackSourcePCMAdapter` presents the contract source to the C producer as
+  a `PCMSource`, carrying the producer's read context and mapping typed
+  failures back to the existing `CDReadError` kinds and messages.
+  `DiscPCMSource` wraps the three for the engine. Four-channel discs skip the
+  provider and are refused by C as before.
+
+There is no built-in fallback: if the plug-in is missing, altered or cannot
+load, Play fails with a short error ("The CD playback plug-in is missing.",
+"…is not signed with this app." or "…cannot be loaded.") and the detail is
+logged under the `PlugIns` category. The app keeps the hardened runtime but has
+`com.apple.security.cs.disable-library-validation`
+(`App/CDPlayer.entitlements`). The CD provider is sealed into the app; the
+optional provider path uses a separate strict signature and trust check.
+
+`PlaybackExtensionStore` installs `.cdplayerext` bundles in the user's
+`~/Library/Application Support/CDPlayer/Extensions/` directory, validates the
+manifest, paths, notices, ABI and signature before copying and again before
+loading. The default trust policy requires the same nonempty Team ID. It stages installs before an atomic move,
+persists enablement and requires a restart after install, disable or removal.
+Loaded libraries remain mapped for the process lifetime; removal or disable
+never hot-unloads code. `PlaybackExtensionManager` supplies the open-panel,
+enable/disable and removal UI. Provider retrieval awaits the store's serial
+utility queue, so filesystem, signature and `dlopen` work do not block the main
+actor. A pending restart prevents the current process from loading a changed
+extension; Play then reports `PlaybackExtensionStoreError.restartRequired`
+("Restart CD Player to apply extension changes.").
+
+For local development, the Debug app explicitly opts into ad-hoc extensions.
+The store itself compiles this exception out of Release and defaults it off
+even in Debug. Both host and extension must have valid ad-hoc signatures with
+no Team ID. Installation requires explicit approval; the store compares the
+source and staged signatures and persists the approved code-directory hash.
+Listing, enabling and first loading reject an unapproved or re-signed build.
+Removing the package revokes its approval, including invalid packages.
+Ad-hoc signatures establish integrity, not publisher identity. These pins are
+user-writable development preferences, not protection against someone who can
+replace both the package and preferences.
+
+An extension written in Swift must not load a second copy of the host's
+Swift modules under their original names, or both binaries register duplicate
+Swift/Objective-C runtime classes. An extension that reuses `CDKit` code builds
+it in a separate package graph with SwiftPM module aliases. Only the C ABI
+crosses the boundary; the source handle owns its exported track table until
+close.
+
+**Signing deviation:** the app retains
+`com.apple.security.cs.disable-library-validation` and enforces strict
+signature checks in the host, rather than keeping library validation enabled.
+Release extensions must match the host's nonempty Team ID; Debug has the
+approval-and-pin exception above. Neither host-side policy is equivalent to
+kernel library validation, and validation followed by loading still has a
+check-to-load window. `AudioCheck` and the tests link the same C provider statically and
+reach it through `PlaybackPlugIns.linkedProvider`, so they cross the same C
+boundary.
 
 `AudioCheck --capture-output-state` uses an isolated Core Audio property reader,
 not the playback engine or preferences adapter. Two matching reads are required
@@ -77,29 +184,45 @@ formats. It is used only for approved crash-recovery tests.
 
 1. **Detection.** `MacOpticalDriveService` registers IOKit arrival and removal
    notifications and Disk Arbitration media notifications. It publishes an
-   `OpticalSnapshot`: the drives, then each drive's media and its
-   `CDTableOfContents` parsed from the registry. It never opens the device or
-   reads audio, and never mounts.
-2. **Timeline.** `Disc` maps the TOC's audio tracks to one frame timeline,
-   skipping data tracks and session gaps. Its `format` (`AudioSourceFormat`)
-   comes from the TOC: 44.1 kHz, 16-bit stereo for an audio CD, so 588
-   frames per sector. Previous, Next, ±10 s and elapsed time all work in
-   frames, the same way for the demo disc and for real CDs.
-3. **Play.** `PlayerModel.openDiscSession` first rechecks in the registry
-   that the BSD name still identifies the same disc in the same drive. It
-   then opens a `DiscSession`, which:
+   `OpticalSnapshot`: CD media gets a `CDTableOfContents` from registry
+   metadata; nonblank DVD and Blu-ray media are labeled possible SACD
+   candidates from registry type and size. Detection does not read sectors.
+   The Play control is available for a candidate, but track navigation stays
+   disabled until Play. Discovery never opens the device or mounts.
+2. **Identification and timeline.** For a possible SACD, Play opens the
+   host-owned `SACDDiscSession` and performs a bounded Master TOC signature
+   probe. A non-SACD candidate is rejected as `NOT AUDIO CD`. Once confirmed,
+   the optional provider validates the stereo-area TOC against host media
+   facts and builds its timeline. Without an injected provider, the player
+   reports `EXTENSION REQUIRED` and does not negotiate output or play.
+   `Disc` maps CD audio tracks or provider-validated SACD tracks to a frame
+   timeline, skipping data tracks and session gaps. CD format is
+   44.1 kHz, 16-bit stereo (588 frames per sector); SACD format is 24-bit PCM
+   at 88.2 kHz when the selected output supports it, otherwise 44.1 kHz.
+   Previous, Next, ±10 s and elapsed time use the source's frame rate.
+3. **Host session.** For a CD, `PlayerModel` opens a `DiscSession` after
+   checking the selected media. For an SACD candidate, it opens a
+   `SACDDiscSession` on its serial executor. The host checks media identity
+   and bounds the Master TOC signature probe; the extension parses the
+   stereo-area layout. The session:
    - opens `/dev/rdiskN` read-only;
-   - requires the device TOC to equal the registry TOC;
-   - probes C2 support;
-   - saves the drive speed and requests the minimum, 176 kB/s.
+   - revalidates the CD TOC, or validates the SACD candidate and bounded
+     Master TOC signature;
+   - for CDs, probes C2 support and requests the minimum audio speed;
+   - for SACD, requests the reported minimum data-disc speed before extension
+     sector reads.
 
    The session is kept while paused. It is closed, and the speed restored and
    verified, on Stop, Eject, sleep, quit, a drive change, or when the disc is
    removed or replaced.
-4. **Production.** `CoreAudioPlaybackEngine` wraps the session in a
-   `DiscPCMSource` and hands it to `AudioPlayback.c` as a `CDPCMSource` C
-   callback. A dedicated producer pthread calls it, with blocking reads of up
-   to 33 sectors through `DiscReadRecovery` and `RawCDReader`. For CD sources it scans HDCD packets. With Playback > Decode HDCD enabled
+4. **Production.** For CDs, `CoreAudioPlaybackEngine` wraps the session in a
+   `DiscPCMSource`, which opens the bundled CD provider through the playback
+   contract and hands it to `AudioPlayback.c` as a `CDPCMSource` callback.
+   An injected SACD provider uses the same contract and shared producer;
+   `SACDSessionPlaybackHost` exposes only confirmed, bounded host sector reads.
+   The extension's source produces signed 24-bit PCM on the producer thread,
+   outside the HAL callback. The callback
+   only consumes the preallocated ring. For CD sources it scans HDCD packets. With Playback > Decode HDCD enabled
    and a physical route of at least 20 bits, it holds the existing 2-second
    startup window before deciding whether effectful packets justify decoding.
    With the preference off, or a narrower/unknown output, detection continues
@@ -108,7 +231,8 @@ formats. It is used only for approved crash-recovery tests.
    discovered later. The engine records the first decoded frame, and its
    snapshot reports decoding only once the playing position reaches it,
    because the producer runs up to a buffer ahead of playback. The producer
-   writes to a 15-second ring of 661,500 stereo frames. When the ring is above
+   writes to a fixed ring of 661,500 stereo frames: 15 seconds at 44.1 kHz
+   and 7.5 seconds at 88.2 kHz. When the ring is above
    its low-water mark, the producer waits on a condition variable for the
    predicted drain interval (capped at 100 ms); stop broadcasts to wake it
    promptly. Each start chooses
@@ -126,8 +250,10 @@ formats. It is used only for approved crash-recovery tests.
    Float32 with the exact factor 2⁻³¹. It does no allocation, takes no lock,
    does no I/O and makes no Swift call. Startup and recovery after an underrun
    wait for 2 seconds of buffered audio. An underrun outputs silence and shows
-   `BUFFERING`. If there is no read progress for 10 seconds, playback stops
-   with an error. With System Default selected, when the default device
+   `BUFFERING`. Sources that do not tolerate long read stalls stop with an
+   error after 10 seconds without progress; a source that declares
+   long-read-stall tolerance, such as an SACD extension, keeps buffering until
+   its kernel read returns. With System Default selected, when the default device
    cannot take 44.1 kHz stereo on a single stream, an AUHAL output unit's
    render callback does the same conversion under the same rules and
    macOS converts the rate and channels (`CDDeviceInfo.converts`). The
@@ -284,7 +410,9 @@ Rules that keep this safe:
   carry unchanged: `cd_source_format_supported` accepts 44.1 kHz, 16-bit
   stereo, and 24-bit stereo PCM at 44.1 or 88.2 kHz for sources that declare
   it. `cd_playback_create_source` refuses anything else with
-  `CD_FORMAT_UNAVAILABLE` before touching an output. The output rate, the
+  `CD_FORMAT_UNAVAILABLE` before touching an output.
+  An SACD extension's source produces PCM at the host-selected rate; the
+  host does not resample it. The output rate, the
   format checks and the labels all follow the source rate. Pre-emphasis is
   detected but still played as recorded. HDCD and MQA-CD discs are Red Book
   containers, so they are detected as 44.1 kHz, 16-bit sources. Once a
@@ -294,9 +422,13 @@ Rules that keep this safe:
   played is decoded.
 - **Output rate and formats.** Play sets the chosen wired output to the
   source's native rate and a compatible PCM stream format, or requests the
-  rate on the System Default device when it offers it. Pause, Stop and quit
-  restore the saved rate and stream formats, including a USB DAC's original
-  physical bit depth.
+  rate on the System Default device when it offers it. User Pause stops the
+  workers and returns the read-ahead pages without releasing the configured
+  output or restoring its rate and stream formats. Resume rechecks its device,
+  rate, ownership, data source and format before reusing it. Stop, eject,
+  end-of-disc, output changes and quit restore the saved configuration,
+  including a USB DAC's original physical bit depth. An explicitly kept rate
+  retains the existing output-rate switch behavior.
   - Before changing the rate, the original is saved in CFPreferences (domain
     `io.github.ylau674.CDPlayer`, key `ChangedOutputRates`).
   - After a crash, the next launch applies the existing recovery rules to the

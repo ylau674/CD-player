@@ -43,6 +43,20 @@ final class OfflinePCMPlayback: @unchecked Sendable {
             }
         }
     }
+
+    func pause() async throws -> CDPlaybackSnapshot {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                var snapshot = CDPlaybackSnapshot()
+                var error = CDError()
+                if cd_playback_pause(self.pointer, &snapshot, &error) == 0 {
+                    continuation.resume(returning: snapshot)
+                } else {
+                    continuation.resume(throwing: AudioPlaybackError(error))
+                }
+            }
+        }
+    }
 }
 
 final class PCMSourceProbe: @unchecked Sendable {
@@ -95,17 +109,19 @@ final class TestPCMSource: PCMSource {
     let frameCount: UInt64
     let probe: PCMSourceProbe
     let readPacing: CDReadPacing
+    let toleratesLongReadStalls: Bool
     private let body: @Sendable (UInt64, Int) throws -> [Int16]
 
     init(
         frameCount: UInt64, format: AudioSourceFormat = .compactDisc, probe: PCMSourceProbe = PCMSourceProbe(),
-        readPacing: CDReadPacing = CD_READ_UNPACED,
+        readPacing: CDReadPacing = CD_READ_UNPACED, toleratesLongReadStalls: Bool = false,
         body: @escaping @Sendable (UInt64, Int) throws -> [Int16] = { pcmSamples(at: $0, count: $1) }
     ) {
         self.format = format
         self.frameCount = frameCount
         self.probe = probe
         self.readPacing = readPacing
+        self.toleratesLongReadStalls = toleratesLongReadStalls
         self.body = body
     }
 
@@ -207,7 +223,7 @@ private func mixedPCMDisc() -> Data {
 
 @Test @MainActor func discPCMReadsBoundLargeRequestsAndValidateFramePositions() async throws {
     let (session, disc) = try await fakeSession()
-    let source = DiscPCMSource(session: session)
+    let source = try DiscPCMSource(session: session)
     let samples = try await blockingRead(source, at: 587, maxFrames: Int.max)
     let expectedFrames = DiscPCMSource.maxSectorsPerRead * 588 - 587
     #expect(samples.count == expectedFrames * 2)
@@ -408,7 +424,7 @@ private struct PCMTestError: LocalizedError {
     let source = CDPCMSource(
         frameCount: 100, context: nil, read: oversizedNativePCMRead, readWide: nil,
         destroy: nil, readPacing: CD_READ_UNPACED,
-        format: cd_source_format_compact_disc(), hdcdEligible: false
+        format: cd_source_format_compact_disc(), hdcdEligible: false, toleratesLongReadStalls: false
     )
     var error = CDError()
     let playback = try #require(cd_playback_create_source(source, 4_096, false, &error))
@@ -425,7 +441,7 @@ private struct PCMTestError: LocalizedError {
     let source = CDPCMSource(
         frameCount: 100, context: nil, read: undocumentedNativePCMFailure, readWide: nil,
         destroy: nil, readPacing: CD_READ_UNPACED,
-        format: cd_source_format_compact_disc(), hdcdEligible: false
+        format: cd_source_format_compact_disc(), hdcdEligible: false, toleratesLongReadStalls: false
     )
     var error = CDError()
     let playback = try #require(cd_playback_create_source(source, 4_096, false, &error))
@@ -516,7 +532,7 @@ private struct PCMTestError: LocalizedError {
     let (session, disc) = try await fakeSession()
     let failure = CDReadError(kind, "The next disc read failed.", systemError: 5)
     disc.unreadableSectors[7] = failure
-    let adapter = DiscPCMSource(session: session)
+    let adapter = try DiscPCMSource(session: session)
     let gate = TestGate()
     let source = TestPCMSource(frameCount: adapter.frameCount) { frame, count in
         if frame >= 4_096 { try gate.wait() }
@@ -550,7 +566,7 @@ private struct PCMTestError: LocalizedError {
 @Test(arguments: [false, true])
 @MainActor func removingOrClosingADiscSessionDuringReadAheadStopsOldAudio(close: Bool) async throws {
     let (session, disc) = try await fakeSession()
-    let adapter = DiscPCMSource(session: session)
+    let adapter = try DiscPCMSource(session: session)
     let gate = TestGate()
     let source = TestPCMSource(frameCount: adapter.frameCount) { frame, count in
         if frame >= 4_096 { try gate.wait() }
@@ -667,7 +683,7 @@ private struct PCMTestError: LocalizedError {
     var error = CDError()
     let missingRead = CDPCMSource(
         frameCount: 100, context: nil, read: nil, readWide: nil, destroy: nil, readPacing: CD_READ_UNPACED,
-        format: cd_source_format_compact_disc(), hdcdEligible: false
+        format: cd_source_format_compact_disc(), hdcdEligible: false, toleratesLongReadStalls: false
     )
     #expect(cd_playback_create_source(missingRead, 4_096, false, &error) == nil)
     #expect(error.code == Int32(CD_INVALID_ARGUMENT.rawValue))
@@ -683,7 +699,7 @@ private struct PCMTestError: LocalizedError {
         #expect(error.code == Int32(CD_INVALID_ARGUMENT.rawValue))
         #expect(error.message == "A physical disc requires an open disc session, not a demo source.")
     }
-    let correct = CoreAudioPlaybackEngine(session: session)
+    let correct = CoreAudioPlaybackEngine(session: session, sourceProvider: linkedCDProvider)
     do {
         _ = try await correct.start(at: session.disc.totalFrames)
         Issue.record("An out-of-range start must fail before audio-device access.")

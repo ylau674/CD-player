@@ -13,9 +13,14 @@ struct PlayerCommands: Commands {
     @ObservedObject var player: PlayerModel
     let transparency: PanelTransparency
     let appearance: PanelAppearance
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
-        CommandGroup(replacing: .appSettings) {}
+        CommandGroup(replacing: .appSettings) {
+            Button("Manage Playback Extensions…") {
+                openWindow(id: "playback-extensions")
+            }
+        }
         CommandGroup(replacing: .newItem) {
             Button("Insert Demo Disc") {
                 Task { await player.insertDemoDisc() }
@@ -48,17 +53,17 @@ struct PlayerCommands: Commands {
             .disabled(!player.controlsEnabled)
             Button("Previous Track") { Task { await player.previousTrack() } }
                 .keyboardShortcut(.leftArrow)
-                .disabled(!player.controlsEnabled)
+                .disabled(!player.navigationEnabled)
             Button("Next Track") { Task { await player.nextTrack() } }
                 .keyboardShortcut(.rightArrow)
-                .disabled(!player.controlsEnabled)
+                .disabled(!player.navigationEnabled)
             Divider()
             Button("Back 10 Seconds") { Task { await player.scan(.backward) } }
                 .keyboardShortcut(.leftArrow, modifiers: [.option])
-                .disabled(!player.controlsEnabled)
+                .disabled(!player.navigationEnabled)
             Button("Forward 10 Seconds") { Task { await player.scan(.forward) } }
                 .keyboardShortcut(.rightArrow, modifiers: [.option])
-                .disabled(!player.controlsEnabled)
+                .disabled(!player.navigationEnabled)
             Button(player.stopOrEjectLabel) { Task { await player.stopOrEject() } }
                 .keyboardShortcut("e")
                 .disabled(!player.stopOrEjectEnabled)

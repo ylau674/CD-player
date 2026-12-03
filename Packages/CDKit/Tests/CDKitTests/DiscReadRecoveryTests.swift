@@ -559,7 +559,7 @@ struct DiscReadRecoveryTests {
         let session = try await DiscSession.open(media, driveID: 1, tableOfContents: table, opener: opener)
         let disc = try #require(opener.discs.first)
         disc.flaggedBytes = [.init(sector: 0, offset: 400)]
-        let adapter = DiscPCMSource(session: session)
+        let adapter = try DiscPCMSource(session: session)
         let first = try await readRecoveryPCM(adapter, at: 100)
         let next = try await readRecoveryPCM(adapter, at: 101)
         #expect(first.samples == pcmSamples(at: 100, count: 1) && first.concealedSectors == 1)

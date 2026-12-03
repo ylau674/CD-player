@@ -321,6 +321,8 @@ struct OpticalCheck {
                           "LBA \(track.startSector), \(track.sectorCount) sectors, pre-emphasis=\(track.hasPreEmphasis)")
                 }
             case .dataCD: print("  Data-only CD.")
+            case .possibleSACD(let kind): print("  Possible SACD on \(kind.displayName) media; TOC not read.")
+            case .dvdOrBluRay(let type): print("  DVD / Blu-ray / non-CD media: \(type)")
             case .other(let type): print("  Non-audio media: \(type)")
             case .unreadable(let error): print("  Unreadable track metadata: \(error)")
             }

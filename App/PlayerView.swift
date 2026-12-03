@@ -142,6 +142,7 @@ struct PlayerView: View {
             HStack(spacing: 8) {
                 transport(
                     "backward.end.fill", label: "Previous track; hold to go back 10 seconds",
+                    enabled: player.navigationEnabled,
                     hold: TransportHold(symbol: "backward.fill", label: "Back 10 seconds") {
                         Task { await player.scan(.backward) }
                     }
@@ -154,6 +155,7 @@ struct PlayerView: View {
                 }
                 transport(
                     "forward.end.fill", label: "Next track; hold to go forward 10 seconds",
+                    enabled: player.navigationEnabled,
                     hold: TransportHold(symbol: "forward.fill", label: "Forward 10 seconds") {
                         Task { await player.scan(.forward) }
                     }

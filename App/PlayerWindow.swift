@@ -248,15 +248,42 @@ final class PlayerHostingView: NSHostingView<PlayerView> {
 
 @MainActor
 final class PlayerAppDelegate: NSObject, NSApplicationDelegate {
-    let player = PlayerModel(opticalService: MacOpticalDriveService())
+    let extensionStore: PlaybackExtensionStore
+    let extensionManager: PlaybackExtensionManager
+    let player: PlayerModel
     let transparency = PanelTransparency(defaults: .standard)
     let appearance = PanelAppearance(defaults: .standard)
     private var window: PlayerWindow?
     private var transparencyMenu: PanelTransparencyMenuController?
     private var terminating = false
 
+    override init() {
+        #if DEBUG
+        let store = PlaybackExtensionStore(allowAdHocDevelopmentExtensions: true)
+        #else
+        let store = PlaybackExtensionStore()
+        #endif
+        extensionStore = store
+        extensionManager = PlaybackExtensionManager(store: store)
+        player = PlayerModel(
+            opticalService: MacOpticalDriveService(),
+            makeSACDProvider: { outputRate in
+                try await store.sacdProvider(outputRateHz: outputRate)
+            }
+        )
+        super.init()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         transparencyMenu = PanelTransparencyMenuController(transparency: transparency)
+        Task {
+            do {
+                try await extensionStore.markLaunchComplete()
+                await extensionManager.refresh()
+            } catch {
+                extensionManager.errorMessage = error.localizedDescription
+            }
+        }
         player.startOpticalMonitoring()
         player.startOutputMonitoring()
         player.startPowerMonitoring()

@@ -4,6 +4,8 @@ public enum OpticalContents: Equatable, Sendable {
     case reading
     case audioCD(CDTableOfContents)
     case dataCD
+    case possibleSACD(OpticalDiscKind)
+    case dvdOrBluRay(String)
     case other(String)
     case unreadable(String)
 
@@ -13,12 +15,71 @@ public enum OpticalContents: Equatable, Sendable {
     }
 }
 
+public enum OpticalDiscKind: Equatable, Sendable {
+    case dvd
+    case bluRay
+
+    public var displayName: String {
+        switch self {
+        case .dvd: "DVD"
+        case .bluRay: "Blu-ray"
+        }
+    }
+}
+
+enum OpticalContentsClassifier {
+    static func nonCDMedia(type: String?, size: UInt64?) -> OpticalContents {
+        let label = type?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalized = label.uppercased()
+        let kind: OpticalDiscKind?
+        if normalized.contains("DVD") {
+            kind = .dvd
+        } else if normalized.hasPrefix("BD") || normalized.contains("BLU-RAY") {
+            kind = .bluRay
+        } else {
+            kind = nil
+        }
+
+        guard let size else {
+            return .other(label.isEmpty ? "DVD / Blu-ray / non-CD media" : label)
+        }
+        if size == 0 {
+            if let kind { return .other("Blank \(kind.displayName)") }
+            return .other(label.isEmpty ? "DVD / Blu-ray / non-CD media" : label)
+        }
+        guard let kind else {
+            return .other(label.isEmpty ? "DVD / Blu-ray / non-CD media" : label)
+        }
+        return .possibleSACD(kind)
+    }
+}
+
 public struct OpticalMedia: Equatable, Identifiable, Sendable {
     public let id: UInt64
     public let bsdName: String?
     public let contents: OpticalContents
     public let isMounted: Bool?
     public let isEjectable: Bool
+    public let sizeBytes: UInt64?
+    public let playbackFacts: PlaybackMediaFacts?
+
+    public init(
+        id: UInt64,
+        bsdName: String?,
+        contents: OpticalContents,
+        isMounted: Bool?,
+        isEjectable: Bool,
+        sizeBytes: UInt64? = nil,
+        playbackFacts: PlaybackMediaFacts? = nil
+    ) {
+        self.id = id
+        self.bsdName = bsdName
+        self.contents = contents
+        self.isMounted = isMounted
+        self.isEjectable = isEjectable
+        self.sizeBytes = sizeBytes
+        self.playbackFacts = playbackFacts
+    }
 }
 
 public struct OpticalDrive: Equatable, Identifiable, Sendable {

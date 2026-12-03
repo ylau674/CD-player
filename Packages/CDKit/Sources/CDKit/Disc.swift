@@ -1,8 +1,7 @@
 import Foundation
 
 /// The playback timeline shared by the demo and physical discs. Positions are PCM frames in the
-/// disc's `format` (44.1 kHz stereo on an audio CD, 588 per sector); data tracks and intersession
-/// gaps are left out.
+/// disc's `format`; data tracks and intersession gaps are left out.
 public struct Disc: Equatable, Sendable {
     /// Red Book CD-DA timing, which the demo disc uses; a loaded disc follows its own `format`.
     public static let sampleRate: UInt64 = AudioSourceFormat.compactDisc.sampleRate
@@ -25,8 +24,22 @@ public struct Disc: Equatable, Sendable {
         /// Only demo tracks have a tone; physical tracks are read from the disc.
         public let tone: Tone?
         public let framesPerSector: UInt64
+        private let explicitFrameCount: UInt64?
 
-        public var frameCount: UInt64 { sectorCount * framesPerSector }
+        init(
+            number: Int, firstSector: UInt64, sectorCount: UInt64, startFrame: UInt64,
+            tone: Tone?, framesPerSector: UInt64, explicitFrameCount: UInt64?
+        ) {
+            self.number = number
+            self.firstSector = firstSector
+            self.sectorCount = sectorCount
+            self.startFrame = startFrame
+            self.tone = tone
+            self.framesPerSector = framesPerSector
+            self.explicitFrameCount = explicitFrameCount
+        }
+
+        public var frameCount: UInt64 { explicitFrameCount ?? sectorCount * framesPerSector }
         public var endFrame: UInt64 { startFrame + frameCount }
     }
 
@@ -53,7 +66,22 @@ public struct Disc: Equatable, Sendable {
             defer { startFrame += frames }
             return Track(
                 number: track.number, firstSector: track.startSector, sectorCount: track.sectorCount,
-                startFrame: startFrame, tone: nil, framesPerSector: format.framesPerSector
+                startFrame: startFrame, tone: nil, framesPerSector: format.framesPerSector,
+                explicitFrameCount: nil
+            )
+        }
+    }
+
+    /// Builds the host transport timeline from a source module's validated contiguous timeline.
+    public init(playbackTimeline: PlaybackTimeline, format: AudioSourceFormat) throws {
+        guard format.isPlayable, format.channels == 2 else {
+            throw CDReadError(.failed, "The playback source format is not supported.")
+        }
+        self.format = format
+        tracks = playbackTimeline.tracks.map {
+            Track(
+                number: Int($0.number), firstSector: 0, sectorCount: 0, startFrame: $0.startFrame,
+                tone: nil, framesPerSector: format.framesPerSector, explicitFrameCount: $0.frameCount
             )
         }
     }
@@ -67,7 +95,8 @@ public struct Disc: Equatable, Sendable {
             Track(
                 number: index + 1, firstSector: UInt64(index) * sectors, sectorCount: sectors,
                 startFrame: UInt64(index) * sectors * format.framesPerSector,
-                tone: Tone(frequency: frequency, amplitude: amplitude), framesPerSector: format.framesPerSector
+                tone: Tone(frequency: frequency, amplitude: amplitude), framesPerSector: format.framesPerSector,
+                explicitFrameCount: nil
             )
         }
     }
@@ -82,6 +111,7 @@ public struct Disc: Equatable, Sendable {
 
     /// Where a timeline frame is on the disc, or nil past the end of the last track.
     public func sectorPosition(at frame: UInt64) -> SectorPosition? {
+        guard format.bitsPerChannel == AudioSourceFormat.compactDisc.bitsPerChannel else { return nil }
         guard let track = tracks.first(where: { frame < $0.endFrame }) else { return nil }
         let offset = frame - track.startFrame
         return SectorPosition(
@@ -91,6 +121,7 @@ public struct Disc: Equatable, Sendable {
 
     /// The timeline frame where a disc sector begins, or nil for sectors outside the audio tracks.
     public func frame(atSector sector: UInt64) -> UInt64? {
+        guard format.bitsPerChannel == AudioSourceFormat.compactDisc.bitsPerChannel else { return nil }
         guard let track = tracks.first(where: {
             sector >= $0.firstSector && sector - $0.firstSector < $0.sectorCount
         }) else { return nil }

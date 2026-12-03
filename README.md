@@ -32,6 +32,15 @@ See the [changelog](CHANGELOG.md), [audio-output validation record](docs/AUDIO_O
 [HDCD validation record](docs/HDCD_ROADMAP.md)
 and [known limitations](#known-limitations).
 
+The unreleased development branch makes playback sources modular. CD audio
+now plays through a plug-in bundled inside the app, and optional playback
+extensions can be installed per user from CD Player › Manage Playback
+Extensions. Extensions load only with a valid signature after a restart.
+Release builds require the app's developer Team ID, while Debug builds also
+accept explicitly approved, pinned ad-hoc development builds. The
+[playback source ABI](docs/PLAYBACK_SOURCE_ABI.md) describes the contract. An
+SACD playback extension is being developed privately and is not distributed.
+
 Version 1.4.1 lowers CPU use during playback: on the test Mac, about 0.9% of
 one core with the meters hidden and 1.2% with them shown, down from 2.2% and
 2.7% in 1.4.0, with about 90% fewer wakeups. The status refreshes at 5 Hz and
@@ -115,7 +124,12 @@ hardware results and the remaining limitations are in the
   - Track number and elapsed time (`TRK 02` `00:12`). Before Play, after Stop
     and at the end of the disc, it shows the track count and the total time.
   - A status line: `NO DRIVE`, `NO DISC`, `READING`, `CD DETECTED`,
-    `CD PLAYING`, `CD PAUSED`, `BUFFERING` or `CD END`. Once playback finds
+    `CD PLAYING`, `CD PAUSED`, `BUFFERING`, `CD END` or `POSSIBLE SACD`.
+    Pressing Play makes a bounded, read-only SACD identification probe. A
+    confirmed SACD with no installed playback extension shows
+    `EXTENSION REQUIRED`; ordinary data media shows `NOT AUDIO CD`. With an
+    extension, the validated stereo timeline shows `SACD DETECTED`,
+    `SACD PLAYING`, `SACD PAUSED` or `SACD END`. Once CD playback finds
     HDCD on the disc, these read `HDCD DETECTED`, `HDCD PLAYING`, `HDCD PAUSED`
     and `HDCD END` until the disc is ejected or changed. A disc is a CD until
     then, because its audio is read only after Play.
@@ -123,6 +137,8 @@ hardware results and the remaining limitations are in the
     depth it plays at: `44.1 kHz / 16-bit HDCD` unchanged, `44.1 kHz / 20-bit
     HDCD` decoded. It follows the audio being played, so on a disc that
     starts decoding only at a later track, it changes when that track starts.
+    With an SACD extension it shows the DSD64 source and the 24-bit PCM rate
+    selected for playback.
     Also `ERR n` for concealed damaged sectors, and short errors
     shown in red.
 - **Audio levels.** View › Show Audio Levels (⌘L) extends the window downward
@@ -139,14 +155,29 @@ hardware results and the remaining limitations are in the
     drives and drives plugged in while the app runs.
   - With several drives, a drive icon cycles between them.
   - Works whether or not macOS mounts the disc.
+  - Identifies nonblank DVD and Blu-ray media as possible SACD images. Press
+    Play to probe only the bounded Master TOC signature. A confirmed SACD
+    needs an optional SACD playback extension; without an enabled one the app
+    shows `EXTENSION REQUIRED`. Install and manage extensions from CD Player ›
+    Manage Playback Extensions. Changes apply after restarting; extensions
+    must have a valid signature. Release requires the app's developer Team
+    ID; Debug also accepts explicitly approved, pinned ad-hoc development
+    builds. Track controls stay disabled until an extension validates the
+    stereo timeline. Candidate detection itself never reads disc sectors.
 - **Ready to play on insertion.** The track table comes from the drive's
   registry metadata. Audio sectors are read only after you press Play.
-- **Slowest read speed.** Before reading, the app requests the drive's minimum
-  audio speed (176 kB/s, 1×) and restores the original speed afterwards. The
-  drive may ignore the request, so this is best-effort.
+- **Slowest read speed.** Before CD audio reads, the app requests the drive's
+  minimum audio speed (176 kB/s, 1×). For SACD data-sector reads it requests
+  the drive-reported minimum data-disc speed. Both paths restore the original
+  speed afterwards; the drive may ignore a request, so this is best-effort.
 - **Bit-perfect source path.**
   - No resampling, EQ, dither or make-up gain. Undecoded Int16 samples map to
     Float32 exactly.
+  - For an SACD, the app asks the extension for 24-bit PCM at 88.2 kHz when
+    the selected output supports that native rate, or 44.1 kHz otherwise.
+    The extension produces it on the PCM producer thread, never in the
+    real-time render path. Extensions are installed per user and never
+    modify the app bundle.
   - **HDCD decoding** is controlled by Playback > Decode HDCD, enabled by
     default and remembered between launches. When enabled, Peak Extend and
     gain adjustment are decoded in the producer thread only when active HDCD
@@ -159,9 +190,11 @@ hardware results and the remaining limitations are in the
     (kode54), Gumboot, Benjamin Steffes, Luca Barbato (lu-zero) and James
     Almer (jamrial), is vendored under its BSD license; see
     [AUTHORS](Packages/CDKit/Sources/HDCD/AUTHORS).
-  - The built-in output runs at 44.1 kHz while a CD plays, and its previous
-    rate is restored afterwards. A status-line icon shows and switches the
-    output rate.
+  - The output uses the source rate: 44.1 kHz for a CD, or the selected
+    SACD PCM rate. User Pause stops reading and rendering but retains that
+    rate and stream format for resume. Stop, eject, end-of-disc, output
+    changes and Quit restore what playback changed. The status-line icon
+    can still explicitly keep or restore a rate while paused or stopped.
   - The output is shared rather than taken exclusively, so the volume keys
     keep working.
   - Wired outputs use the selected Core Audio device; System Default is an
@@ -174,11 +207,18 @@ hardware results and the remaining limitations are in the
     a fallback, and pressing Play or choosing that fallback saves it, so the
     notice doesn't return at the next launch. The missing output is used
     again only when chosen.
-  - A 15-second read-ahead buffer, returned to macOS while paused or stopped.
+  - A 661,500-frame read-ahead buffer: 15 seconds at 44.1 kHz or 7.5 seconds
+    for 88.2 kHz SACD playback, returned to macOS while paused or stopped.
 - **Damaged discs.**
   - Each block is read once, as a hardware player does.
   - C2-flagged samples are interpolated, unreadable sectors are silenced, and
     both are counted on the display.
+  - For SACD data reads, a medium error is never retried by the app. A failed
+    range is remembered until the disc is ejected or replaced, so Play after
+    Stop does not wait on the drive again for it. Playback stays in
+    `BUFFERING` while a slow read is outstanding, and concealed sectors are
+    counted as `ERR`. The first blocked read still has to return from the
+    drive; pause, stop and eject do not cancel it.
   - Clean sectors stay bit-exact.
 - **Hardening.**
   - Keeps the Mac awake while playing.
@@ -188,8 +228,8 @@ hardware results and the remaining limitations are in the
     after a crash, and after wake if macOS delays restoration during sleep.
   - Recovers cleanly when the drive is unplugged while playing, paused,
     seeking or ejecting.
-- **Light.** On the test Mac, a 60-second Release measurement used 0.94% of
-  one CPU core with the meters hidden and 1.21% with them shown, down from
+- **Light.** For CD playback on the test Mac, a 60-second Release measurement
+  used 0.94% of one CPU core with the meters hidden and 1.21% with them shown, down from
   2.22% and 2.74% before the CPU optimizations. Playback wakeups fell from
   165/s to 17/s hidden and from 182/s to 26/s shown. Memory was 35.4 MB
   hidden, 40.1 MB shown and 34.7 MB paused; Pause returns the read-ahead
@@ -241,7 +281,7 @@ To set up a new machine and for the full workflow, see the
 
 The script builds the Apple silicon (`arm64`) Release app with the hardened
 runtime and an ad-hoc signature. It verifies the build, including that the app
-contains no other architecture, and writes
+contains no other architecture and embeds its CD playback plug-in, and writes
 `build/packages/CDPlayer-<version>-macOS.zip`. Install by dragging
 `CDPlayer.app` from the ZIP into `/Applications`.
 The current [1.4.1 release ZIP](https://github.com/ylau674/CD-player/releases/download/v1.4.1/CDPlayer-1.4.1-macOS.zip)
@@ -316,7 +356,9 @@ App/                    SwiftUI/AppKit app: window, display, transport buttons, 
   Assets.xcassets/      App icon
 Packages/CDKit/         Swift package with all player logic (tested offline)
   Sources/CDAudioCore/  C shim: CD ioctls, Core Audio output, lock-free PCM ring
-  Sources/CDKit/        Player model, disc session, read recovery, drive service
+  Sources/CDKit/        Player model, disc session, read recovery, drive service, extension store
+  Sources/PlaybackSourceABI/ Versioned C ABI between the player and playback sources
+  Sources/CDAudioProvider/   CD audio source, bundled in the app as a plug-in
   Sources/AudioCheck/   Hardware check tool: output inspection, silent disc pipeline, PCM capture
   Sources/OpticalCheck/ Hardware check tool: drive listing, read check, eject
   Tests/CDKitTests/     Offline Swift Testing suite with fake drives and engines
@@ -370,7 +412,10 @@ project.yml             XcodeGen project specification
   high-level peak restoration and bit-exact agreement with FFmpeg, and the
   synthetic CD-RW played audibly in the app. Live listening verification with
   real-program HDCD whose musical peaks are lifted by Peak Extend remains open.
-- **Distribution.** The build is ad-hoc signed and not notarized.
+- **Distribution.** The build is ad-hoc signed and not notarized. To load its
+  ad-hoc-signed CD playback plug-in it turns off library validation; it then
+  loads only the plug-in sealed into its own signature, and won't play if that
+  plug-in is missing or altered.
 
 ## License
 

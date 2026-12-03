@@ -47,6 +47,7 @@ protocol AudioPlaybackDriver: AnyObject, Sendable {
     func enableOutput()
     func requestStop()
     func snapshot() throws -> PlaybackSnapshot
+    func pause() throws -> PlaybackSnapshot
     func stop() throws -> PlaybackSnapshot
     func stopBeforeSleep() throws -> PlaybackSnapshot
 }
@@ -56,6 +57,7 @@ extension AudioPlaybackDriver {
         try start(at: frame, on: target)
     }
     func stopBeforeSleep() throws -> PlaybackSnapshot { try stop() }
+    func pause() throws -> PlaybackSnapshot { try stop() }
 }
 
 /// Inspects an output on the audio worker queue without a driver.
@@ -87,12 +89,25 @@ private final class AudioHandle: AudioPlaybackDriver, @unchecked Sendable {
 
     init(
         session: DiscSession, silentOutput: Bool, readPacing: DiscReadPacingPolicy,
-        levelSource: CoreAudioLevelSource
+        levelSource: CoreAudioLevelSource, sourceProvider: () throws -> any PlaybackSourceProvider
     ) throws {
+        let source = try DiscPCMSource(session: session, readPacing: readPacing, provider: sourceProvider)
         pointer = try makePCMPlayback(
-            source: DiscPCMSource(session: session, readPacing: readPacing),
+            source: source,
             bufferFrames: Int(CD_PLAYBACK_BUFFER_FRAMES),
             silentOutput: silentOutput, levelSource: levelSource
+        )
+    }
+
+    init(
+        source: any PlaybackSource, silentOutput: Bool, capturePCMChecksum: Bool,
+        levelSource: CoreAudioLevelSource
+    ) throws {
+        let pcmSource = try PlaybackContractPCMSource(source: source)
+        pointer = try makePCMPlayback(
+            source: pcmSource,
+            bufferFrames: Int(CD_PLAYBACK_BUFFER_FRAMES),
+            silentOutput: silentOutput, capturePCMChecksum: capturePCMChecksum, levelSource: levelSource
         )
     }
 
@@ -158,6 +173,15 @@ private final class AudioHandle: AudioPlaybackDriver, @unchecked Sendable {
         return try PlaybackSnapshot(snapshot)
     }
 
+    func pause() throws -> PlaybackSnapshot {
+        var snapshot = CDPlaybackSnapshot()
+        var error = CDError()
+        guard cd_playback_pause(pointer, &snapshot, &error) == 0 else {
+            throw AudioPlaybackError(error)
+        }
+        return try PlaybackSnapshot(snapshot)
+    }
+
     func stopBeforeSleep() throws -> PlaybackSnapshot {
         var snapshot = CDPlaybackSnapshot()
         var error = CDError()
@@ -179,13 +203,30 @@ public final class CoreAudioPlaybackEngine: PlaybackEngine, Sendable {
 
     /// The first PCM read requests minimum drive speed. The caller must stop the engine,
     /// then close its session to restore the original speed and release the disc.
+    /// `sourceProvider` runs on the audio worker queue when playback starts; by default it loads
+    /// the CD provider plug-in from the app's Contents/PlugIns.
     public init(
         session: DiscSession, silentOutput: Bool = false, readPacing: DiscReadPacingPolicy = .steady,
-        levelSource: CoreAudioLevelSource = .shared
+        levelSource: CoreAudioLevelSource = .shared,
+        sourceProvider: @escaping @Sendable () throws -> any PlaybackSourceProvider = PlaybackPlugIns.bundledCDProvider
     ) {
         worker = AudioPlaybackWorker(inspect: { try AudioHandle.inspect(on: $0, format: $1) }) {
             try AudioHandle(
-                session: session, silentOutput: silentOutput, readPacing: readPacing, levelSource: levelSource
+                session: session, silentOutput: silentOutput, readPacing: readPacing, levelSource: levelSource,
+                sourceProvider: sourceProvider
+            )
+        }
+    }
+
+    /// Runs a contract source through the shared PCM producer and output engine.
+    public init(
+        source: any PlaybackSource, silentOutput: Bool = false,
+        capturePCMChecksum: Bool = false, levelSource: CoreAudioLevelSource = .shared
+    ) {
+        worker = AudioPlaybackWorker(inspect: { try AudioHandle.inspect(on: $0, format: $1) }) {
+            try AudioHandle(
+                source: source, silentOutput: silentOutput, capturePCMChecksum: capturePCMChecksum,
+                levelSource: levelSource
             )
         }
     }
@@ -212,6 +253,10 @@ public final class CoreAudioPlaybackEngine: PlaybackEngine, Sendable {
 
     public func snapshot() async throws -> PlaybackSnapshot {
         try await worker.snapshot()
+    }
+
+    public func pause() async throws -> PlaybackSnapshot {
+        try await worker.pause()
     }
 
     public func stop() async throws -> PlaybackSnapshot {
@@ -306,6 +351,17 @@ private final class AudioPlaybackWorker: @unchecked Sendable {
         }) {
             guard let driver = self.existingDriver() else { return PlaybackSnapshot(currentFrame: 0) }
             return try beforeSleep ? driver.stopBeforeSleep() : driver.stop()
+        }
+    }
+
+    func pause() async throws -> PlaybackSnapshot {
+        try await perform(preparing: {
+            self.currentStart?.cancelled = true
+            self.currentStart = nil
+            self.driver?.requestStop()
+        }) {
+            guard let driver = self.existingDriver() else { return PlaybackSnapshot(currentFrame: 0) }
+            return try driver.pause()
         }
     }
 

@@ -89,7 +89,8 @@ private func makeTestSource(
 ) -> CDPCMSource {
     CDPCMSource(
         frameCount: 8_192, context: context, read: read, readWide: nil, destroy: destroy,
-        readPacing: CD_READ_UNPACED, format: cd_source_format_compact_disc(), hdcdEligible: false
+        readPacing: CD_READ_UNPACED, format: cd_source_format_compact_disc(), hdcdEligible: false,
+        toleratesLongReadStalls: false
     )
 }
 

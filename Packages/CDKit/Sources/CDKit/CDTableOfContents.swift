@@ -133,6 +133,21 @@ public struct CDTableOfContents: Equatable, Sendable {
     }
 }
 
+extension CDTableOfContents {
+    var playbackTableOfContents: PlaybackCDTableOfContents {
+        PlaybackCDTableOfContents(
+            tracks: tracks.map {
+                PlaybackCDTrackEntry(
+                    number: UInt32($0.number), session: UInt32($0.session), startSector: $0.startSector,
+                    sectorCount: $0.sectorCount, isAudio: $0.isAudio, hasPreEmphasis: $0.hasPreEmphasis,
+                    isFourChannel: $0.isFourChannel
+                )
+            },
+            leadOutSector: leadOutSector
+        )
+    }
+}
+
 public struct TOCError: LocalizedError, Equatable, Sendable {
     public let message: String
     init(_ message: String) { self.message = message }

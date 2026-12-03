@@ -80,6 +80,10 @@ public actor DiscSession {
     public nonisolated let mediaID: UInt64
     /// The playback timeline of the opened disc.
     public nonisolated let disc: Disc
+    /// The table verified against the disc itself on open.
+    nonisolated let tableOfContents: CDTableOfContents
+    /// The media facts this session serves to playback sources.
+    nonisolated let playbackFacts: PlaybackMediaFacts
     private let queue = DispatchSerialQueue(label: "io.github.ylau674.CDPlayer.disc-session", qos: .userInitiated)
     // Synchronize state shared by queue.sync producer work and regular actor jobs.
     private let stateLock = NSLock()
@@ -106,17 +110,25 @@ public actor DiscSession {
         recoveryLock.withLock { recovery?.retryPolicy = policy }
     }
 
-    private init(driveID: UInt64, mediaID: UInt64, disc: Disc) {
+    private init(driveID: UInt64, media: OpticalMedia, tableOfContents: CDTableOfContents) {
+        let disc = Disc(tableOfContents: tableOfContents)
         self.driveID = driveID
-        self.mediaID = mediaID
+        mediaID = media.id
         self.disc = disc
+        self.tableOfContents = tableOfContents
+        playbackFacts = PlaybackMediaFacts(
+            mediaID: media.playbackFacts?.mediaID ?? UUID(), generation: media.playbackFacts?.generation ?? 0,
+            kind: .audioCD, audioTrackCount: UInt32(disc.tracks.count),
+            isMounted: media.playbackFacts?.isMounted ?? media.isMounted,
+            isEjectable: media.playbackFacts?.isEjectable ?? media.isEjectable
+        )
     }
 
     /// Opens the disc once. A refusal is returned to the caller, never retried another way.
     public static func open(
         _ media: OpticalMedia, driveID: UInt64, tableOfContents: CDTableOfContents, opener: any DiscOpener
     ) async throws -> DiscSession {
-        let session = DiscSession(driveID: driveID, mediaID: media.id, disc: Disc(tableOfContents: tableOfContents))
+        let session = DiscSession(driveID: driveID, media: media, tableOfContents: tableOfContents)
         try await session.connect(media, expecting: tableOfContents, opener: opener)
         return session
     }

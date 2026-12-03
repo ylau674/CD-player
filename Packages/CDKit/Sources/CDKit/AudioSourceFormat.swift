@@ -1,10 +1,8 @@
 import CDAudioCore
 import Foundation
 
-/// The PCM format of a disc's audio. A CD's table of contents marks each track as audio or data and as
-/// two- or four-channel; the Red Book standard fixes every audio track at 44.1 kHz and 16 bits, so a
-/// detected audio CD is Red Book audio with the channel count it declares. Playback, the output rate it
-/// sets and the player's labels all follow this value.
+/// The PCM format of a disc's audio. Playback, the output rate it sets and the player's labels all
+/// follow this value.
 public struct AudioSourceFormat: Hashable, Sendable {
     /// Frames per second.
     public let sampleRate: UInt64
@@ -26,6 +24,11 @@ public struct AudioSourceFormat: Hashable, Sendable {
 
     /// Two-channel Red Book audio: every standard audio CD, and the demo disc.
     public static let compactDisc = compactDiscAudio(channels: CD_DA_CHANNELS)
+
+    /// Stereo PCM produced from a DSD64 SACD area.
+    public static func sacdPCM(sampleRate: UInt64) -> AudioSourceFormat {
+        AudioSourceFormat(sampleRate: sampleRate, bitsPerChannel: 24, channels: 2)
+    }
 
     public var bytesPerFrame: UInt64 { UInt64(bitsPerChannel / 8) * UInt64(channels) }
     /// Frames in one 2,352-byte CD sector: 588 for 16-bit stereo.
