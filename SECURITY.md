@@ -30,3 +30,18 @@ release notes:
 ```sh
 shasum -a 256 CDPlayer-<version>-macOS.zip
 ```
+
+## Locally signed extensions
+
+Since 1.7.0, the ad-hoc-signed Release app can install a locally signed
+extension after **Install and Trust This Build**. Ad-hoc signing verifies
+integrity, not who wrote the code. An extension runs native code with the
+app's permissions, not in a sandbox; approve only your own build or code you
+trust. The app pins the approved code-directory hash and rejects unsigned,
+tampered or changed installed packages. An update needs fresh approval and a
+restart. Removing a package revokes its pin.
+
+Pins live in user-writable preferences, so they do not protect against an
+actor who can replace both the extension and those preferences. The app's
+signature checks and pins are not equivalent to kernel library validation.
+A Team-ID-signed app still requires an extension with the same Team ID.

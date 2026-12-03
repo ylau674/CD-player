@@ -258,11 +258,7 @@ final class PlayerAppDelegate: NSObject, NSApplicationDelegate {
     private var terminating = false
 
     override init() {
-        #if DEBUG
         let store = PlaybackExtensionStore(allowAdHocDevelopmentExtensions: true)
-        #else
-        let store = PlaybackExtensionStore()
-        #endif
         extensionStore = store
         extensionManager = PlaybackExtensionManager(store: store)
         player = PlayerModel(

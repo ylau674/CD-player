@@ -7085,3 +7085,56 @@ changes only how a package with a case-colliding identifier is handled.
 
 `./Tools/package-release.sh` produced `CDPlayer-1.6.0-macOS.zip` with SHA-256
 `47d170ccc911f0028204a10750abedd4b10258e084570a51848df3ba7da2e27b`.
+
+## Version 1.7.0: explicitly approved local extensions in Release (2026-12-04)
+
+The owner cannot obtain an Apple Developer ID and wants the public player to
+load a privately built extension for personal use, without publishing the
+extension. They approved extending the existing per-build trust workflow to
+Release, rather than bypassing signature validation or trusting arbitrary
+packages automatically.
+
+Both app configurations now construct `PlaybackExtensionStore` with
+`allowAdHocDevelopmentExtensions: true`. The store no longer compiles that
+opt-in out of Release; its default remains false for other callers. The
+existing public API names and approval preference keys remain unchanged, so
+already approved builds keep their pins. Both app and package must have valid
+ad-hoc signatures with no Team ID for this path. Team-ID-signed apps still
+require a package with the same nonempty Team ID.
+
+The manager always reviews a package. A local build requires **Install and
+Trust This Build**, or **Replace and Trust This Build** for an update. The
+dialog warns that native code will run with the player's permissions and no
+publisher identity is verified. Installation pins the exact code-directory
+hash and requires restart. Listing, enabling and first loading reject changed
+or tampered packages; removal revokes approval. The UI calls these locally
+signed extensions rather than a Debug-only development mode. Neither the
+user-writable pin nor the host's signature check is equivalent to kernel
+library validation; the documented check-to-load window is unchanged.
+
+The former Debug-only approval tests now run in Release too, including CI.
+Before changing the implementation, the approval-and-relaunch test failed in
+Release with `untrusted("Ad-hoc extensions require an opted-in Debug build.")`
+instead of requesting approval. An optional real-package test uses isolated
+preferences and a temporary installation directory to check refusal without
+approval, reviewed installation, restart gating, provider loading at both PCM
+rates, and rejection after tampering with a signed notice. It touches no
+drive or audio output. CD playback, DSD conversion and the playback-source ABI
+are unchanged.
+
+Verification: `swift test --package-path Packages/CDKit` passed normally and
+with `--sanitize=address` and `--sanitize=thread`: 535 CDKit tests (including
+the optional real-package test skipped without its environment) and 29
+AudioCheck tests in each run. The six fake-backed Release trust tests passed.
+The optional test then passed against a real, previously built private
+package and the app extracted from the final Release ZIP: approval,
+restart gating, loading at 44.1/88.2 kHz and tamper rejection all passed,
+without touching the installed app, extension or preferences. The 37 native
+UI tests passed. Xcode emitted its existing CoreDevice/CoreSimulator and
+AppIntents tooling diagnostics, but the macOS builds and tests succeeded.
+
+`./Tools/package-release.sh` produced the ad-hoc-signed 1.7.0 (15) app with
+no Team ID. Its strict nested signature check passed. The ZIP
+`CDPlayer-1.7.0-macOS.zip` has SHA-256
+`456f6963d99ec7e7ca8bc44a99671d7ca3946ddac1c9d610173b5cb1259829ec`.
+No live playback or Developer ID-signed validation was performed.

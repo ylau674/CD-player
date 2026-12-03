@@ -190,20 +190,24 @@ attributes. The archive is limited to 64 MiB, 256 MiB expanded, 1,024 entries
 and 1,024-byte paths. A bundle folder named `.cdplayerext` is also accepted
 for development. The store installs the bundle as
 `<identifier>.cdplayerext`. Before installing and before loading, the store
-strictly validates signatures. Release requires matching nonempty Team IDs.
-Debug can explicitly opt into ad-hoc packages when both host and package are
-ad-hoc signed, but installation must be approved and the package's
+strictly validates signatures. A Team-ID-signed host requires matching
+nonempty Team IDs. Since 1.7.0, both Release and Debug apps explicitly opt into
+local packages when both host and package are ad-hoc signed, but installation
+must be approved for each build and the package's
 code-directory hash pinned. Changed/re-signed installed packages are refused
 until another package is installed over them with fresh approval, or they are
 removed. Installing a package whose identifier is already installed replaces
 it after the user confirms the version change; an identifier that differs from
 an installed one only in letter case is refused. Pins are
-user-writable local development preferences; ad-hoc signing does not
+user-writable local preferences; ad-hoc signing does not
 authenticate a publisher. The app retains
 `com.apple.security.cs.disable-library-validation` so a separately signed
 extension can load; the host-side checks are an explicit deviation from
-library validation, not an equivalent security boundary. For a Release
-host, `Tools/package-release.sh` accepts a `SIGNING_IDENTITY` with a Team ID.
+library validation, not an equivalent security boundary. The store's
+`allowAdHocDevelopmentExtensions` parameter still defaults to false; the app
+opts in, and the existing API names and approval keys are kept for compatibility.
+For a Team-ID-signed host, `Tools/package-release.sh` accepts a
+`SIGNING_IDENTITY` with a Team ID.
 Installs, replacements, toggles and removal set a restart-required flag. The running
 process will not load changed extensions, and a loaded library is never
 hot-unloaded.
