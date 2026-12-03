@@ -47,7 +47,9 @@ automatically.
 There are no secrets or third-party packages to install, and Debug
 development needs no signing identity. Installing a Release playback
 extension requires a Team-ID-signed app, built with a valid signing identity
-in the keychain, and an extension signed with the same Team ID.
+in the keychain, and an extension signed with the same Team ID. The public
+ad-hoc-signed Release has no Team ID and cannot install or load any optional
+extension; a confirmed SACD reports `EXTENSION REQUIRED`.
 The pinned BSD-licensed libhdcd C source is vendored in
 `Packages/CDKit/Sources/HDCD`, including its `LICENSE` and `AUTHORS`. The app
 is signed ad hoc (`CODE_SIGN_IDENTITY "-"`) by default.
@@ -523,8 +525,11 @@ The project uses semantic versioning. For a release:
 3. Add an entry to [CHANGELOG.md](../CHANGELOG.md).
 4. Run the three test suites, then `./Tools/package-release.sh`. Note the
    printed SHA-256.
-5. Commit, tag (`git tag -a vX.Y.Z -m "CD Player X.Y.Z"`) and push the tag.
-   A GitHub release can attach the ZIP from `build/packages/`.
+5. For changes to real playback, obtain owner approval and record live
+   acceptance before publishing. The owner performs all hardware actions.
+6. Merge the release through a pull request, then tag the merge commit
+   (`git tag -a vX.Y.Z -m "CD Player X.Y.Z"`) and push the tag. A GitHub
+   release can attach the ZIP from `build/packages/`.
 
 The ZIP is ad-hoc signed and not notarized (see [publishing](PUBLISHING.md)).
 
@@ -586,6 +591,7 @@ subtasks in build order with explicit prerequisites. For each subtask:
 | Apple silicon only | Version 1.4.0: the app is built for `arm64` only, and the release script fails on any other architecture; Intel Macs keep 1.3.5. |
 | Liquid Glass only | Version 1.4.0: the dark green panel is removed and the app requires macOS 26 Tahoe; macOS 14 and 15 keep 1.3.5; the peak hold matches the power button's vibrant red. |
 | CPU optimization | Version 1.4.1: isolate the clock readout, reduce polling to 5 Hz and meter refresh to 10 Hz, cache repeated UI measurements, pace the producer with a wakeable wait, and streamline sector decoding. See the [CPU log](DEVELOPMENT_LOG.md#cpu-optimization-2026-11-13) for Release measurements and validation. |
+| Playback-source extensions | Version 1.5.0 candidate: CD playback uses the bundled provider; the extension manager and host-side SACD identification are available. The public ad-hoc Release cannot load optional extensions, so confirmed SACD media reports `EXTENSION REQUIRED`. Offline verification is complete; live CD acceptance remains pending before publication. |
 
 The [development log](DEVELOPMENT_LOG.md) holds the full detail and evidence
 for every row.

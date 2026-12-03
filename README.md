@@ -21,22 +21,26 @@ concealment instead of noisy re-reads.
 is attached, so the display reads NO DRIVE. The meters stay dark while
 stopped.*
 
-**Status:** [version 1.4.1 is released](https://github.com/ylau674/CD-player/releases/tag/v1.4.1).
-M6.1–M6.5, M8 and M9 are complete and hardware-checked on one
-Mac with a Pioneer BDR-XS07U drive. Tested outputs include the built-in
+**Status:** Version 1.5.0 is prepared for release; publication is pending
+owner-approved live CD acceptance of the bundled provider. Versions through
+1.4.1 were hardware-checked on one Mac with a Pioneer BDR-XS07U drive. Tested
+outputs include the built-in
 speakers and wired headphones, beyerdynamic PRO X, Sony WALKMAN USB DAC,
 Pioneer N-50 over USB, Samsung HDMI, WH-1000XM3 Bluetooth and AirPlay to
 another Mac. DisplayPort and Thunderbolt playback have not been tested.
+The 1.5.0 provider path has offline verification only so far.
 See the [changelog](CHANGELOG.md), [audio-output validation record](docs/AUDIO_OUTPUT_ROADMAP.md),
 [audio-level validation record](docs/AUDIO_LEVELS_ROADMAP.md),
 [HDCD validation record](docs/HDCD_ROADMAP.md)
 and [known limitations](#known-limitations).
 
-The unreleased development branch makes playback sources modular. CD audio
-now plays through a plug-in bundled inside the app, and optional playback
-extensions can be installed per user from CD Player › Manage Playback
-Extensions. Extensions load only with a valid signature after a restart.
-Release builds require the app's developer Team ID, while Debug builds also
+Version 1.5.0 makes playback sources modular. CD audio plays through a plug-in
+bundled inside the app, and optional playback extensions can be installed per
+user from CD Player › Manage Playback Extensions. The ad-hoc Release build
+from this branch has no Team ID, so it cannot load optional extensions;
+confirmed SACD media shows
+`EXTENSION REQUIRED`. A Developer ID-signed build can load only extensions
+signed with the same nonempty Team ID. Debug builds also
 accept explicitly approved, pinned ad-hoc development builds. The
 [playback source ABI](docs/PLAYBACK_SOURCE_ABI.md) describes the contract. An
 SACD playback extension is being developed privately and is not distributed.
@@ -284,9 +288,11 @@ runtime and an ad-hoc signature. It verifies the build, including that the app
 contains no other architecture and embeds its CD playback plug-in, and writes
 `build/packages/CDPlayer-<version>-macOS.zip`. Install by dragging
 `CDPlayer.app` from the ZIP into `/Applications`.
-The current [1.4.1 release ZIP](https://github.com/ylau674/CD-player/releases/download/v1.4.1/CDPlayer-1.4.1-macOS.zip)
+The last published [1.4.1 release ZIP](https://github.com/ylau674/CD-player/releases/download/v1.4.1/CDPlayer-1.4.1-macOS.zip)
 is also available on GitHub. Compare its SHA-256 with the digest on the
-release page; see [security](SECURITY.md).
+release page; see [security](SECURITY.md). Do not distribute the 1.5.0
+candidate package until live CD acceptance is complete and the version is
+published.
 
 The app is **not** Developer ID signed or notarized. If the ZIP reaches
 another Mac by download, AirDrop, Messages or e-mail, Gatekeeper blocks the

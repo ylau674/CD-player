@@ -6901,3 +6901,36 @@ Validation: `swift test --package-path Packages/CDKit` passed (527 CDKit and
 `xcodebuild … build` and `build-for-testing` succeeded; the app bundle
 contains only `CDAudioProvider.bundle`. No disc, drive or audio output was
 used, and the native UI tests were built but not run.
+
+## Version 1.5.0 release candidate (2026-12-03)
+
+Prepared the public extension-host changes as version 1.5.0 (build 12).
+The public Release package uses an ad-hoc signature and has no Team ID, so it
+cannot load optional playback extensions. Confirmed SACD media reports
+`EXTENSION REQUIRED`; the private SACD extension is not distributed. The
+candidate is not published: owner-approved live CD acceptance of the bundled
+provider is still required.
+
+Release documentation now distinguishes the candidate from the last published
+1.4.1 package and describes the extension-signing limitation. Release
+publication follows a pull request and requires live acceptance for playback
+changes.
+
+Validation:
+
+- `swift test --package-path Packages/CDKit` passed: 527 CDKit and 29
+  AudioCheck tests.
+- `swift test --package-path Packages/CDKit --sanitize=address --no-parallel`
+  passed: 527 CDKit and 29 AudioCheck tests.
+- `swift test --package-path Packages/CDKit --sanitize=thread --no-parallel`
+  passed: 527 CDKit and 29 AudioCheck tests.
+- `xcodegen generate` and
+  `xcodebuild -project CDPlayer.xcodeproj -scheme CDPlayer -configuration
+  Debug -derivedDataPath build -destination 'platform=macOS' test` passed;
+  all 37 native UI tests passed.
+- `./Tools/package-release.sh` produced version 1.5.0 (build 12), with a
+  valid ad-hoc signature and the bundled `CDAudioProvider.bundle`. The ZIP
+  SHA-256 is
+  `3bbfa175210446c1187cc774a5bf90b1a659296da3ac0bd135e263f9187c56fe`.
+
+No disc, drive or audio output was used. Live CD acceptance remains pending.

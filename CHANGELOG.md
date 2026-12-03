@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-03
+
 ### Added
 
 - Defined the versioned C playback-source ABI (1.2) and Swift contract models,
@@ -62,7 +64,9 @@ All notable changes to this project are documented here. The format follows
   app. Debug additionally permits explicitly approved ad-hoc development
   packages, pins their code-directory hashes and requires new approval after
   changes. Ad-hoc signatures do not authenticate publishers, and these checks
-  are not equivalent to kernel-enforced library validation.
+  are not equivalent to kernel-enforced library validation. The public
+  ad-hoc-signed Release has no Team ID and cannot load optional extensions.
+  Confirmed SACD media therefore reports `EXTENSION REQUIRED`.
 
 ## [1.4.1] - 2026-11-13
 
@@ -423,7 +427,8 @@ BDR-XS07U USB drive.
   - the full [behaviour specification and development log](docs/DEVELOPMENT_LOG.md).
 - A GitHub Actions workflow that runs the offline test suite on macOS.
 
-[Unreleased]: https://github.com/ylau674/CD-player/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/ylau674/CD-player/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/ylau674/CD-player/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/ylau674/CD-player/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/ylau674/CD-player/compare/v1.3.5...v1.4.0
 [1.3.5]: https://github.com/ylau674/CD-player/compare/v1.3.4...v1.3.5
