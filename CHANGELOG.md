@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format follows
 - Defined the versioned C playback-source ABI (1.2) and Swift contract models,
   with fake-backed format, timeline, lifecycle, cancellation and bounded-read
   tests. See [the ABI description](docs/PLAYBACK_SOURCE_ABI.md).
+- Expanded the playback core and output pipeline to accept stereo 24-bit PCM
+  at 44.1 or 88.2 kHz from playback sources. CD playback remains 16-bit and
+  bit-exact; no shipped source in this release produces 24-bit audio.
 - Attach stable host-generated playback media IDs, replacement generations
   and coarse media facts to optical metadata; provider matching and media
   identification remain separate from sector I/O.
@@ -34,9 +37,11 @@ All notable changes to this project are documented here. The format follows
   validate its stereo timeline before track navigation is enabled. ABI 1.2
   carries the confirmed media facts, disc sector count and the host-selected
   PCM rate: 88.2 kHz when the output supports it, otherwise 44.1 kHz.
-- Confirmed SACD media without an extension reports `EXTENSION REQUIRED`; a
-  DVD/Blu-ray candidate whose Master TOC does not confirm SACD reports
-  `NOT AUDIO CD`. Neither starts output negotiation or playback.
+- Confirmed SACD media without an enabled extension reports
+  `EXTENSION REQUIRED`; a DVD/Blu-ray candidate whose Master TOC does not
+  confirm SACD reports `NOT AUDIO CD`. Neither starts output negotiation or
+  playback. An enabled local ad-hoc development extension is not trusted by
+  Release and results in a signature error; it is not distributed.
 - SACD data-sector medium errors are not retried by the app. A failed sector
   range is remembered until the disc is ejected or replaced, so Play after
   Stop does not wait on the same damaged area again.
@@ -66,7 +71,8 @@ All notable changes to this project are documented here. The format follows
   changes. Ad-hoc signatures do not authenticate publishers, and these checks
   are not equivalent to kernel-enforced library validation. The public
   ad-hoc-signed Release has no Team ID and cannot load optional extensions.
-  Confirmed SACD media therefore reports `EXTENSION REQUIRED`.
+  Confirmed SACD media with no enabled extension reports `EXTENSION REQUIRED`;
+  an enabled ad-hoc development extension is rejected as untrusted.
 
 ## [1.4.1] - 2026-11-13
 

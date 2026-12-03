@@ -113,11 +113,17 @@ requests and manual dispatch.
    ./Tools/package-release.sh
    ```
 
-3. Commit, tag, push and create a draft release, for example for 1.3.3:
+   For playback changes, complete owner-approved live acceptance using the
+   packaged build before publication; do not modify the packaged bits after
+   that acceptance.
+
+3. Merge the release through a pull request. Then, from the release commit,
+   tag that version commit, push the tag and create a draft release, for
+   example for 1.3.3:
 
    ```sh
-   git tag -a v1.3.3 -m "CD Player 1.3.3"
-   git push --atomic origin main v1.3.3
+   git tag -a v1.3.3 <version-commit> -m "CD Player 1.3.3"
+   git push origin v1.3.3
    gh release create v1.3.3 build/packages/CDPlayer-1.3.3-macOS.zip \
      --verify-tag --draft --title "CD Player 1.3.3" --notes-file <notes>
    ```

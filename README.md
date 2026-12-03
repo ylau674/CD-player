@@ -37,11 +37,12 @@ and [known limitations](#known-limitations).
 Version 1.5.0 makes playback sources modular. CD audio plays through a plug-in
 bundled inside the app, and optional playback extensions can be installed per
 user from CD Player › Manage Playback Extensions. The ad-hoc Release build
-from this branch has no Team ID, so it cannot load optional extensions;
-confirmed SACD media shows
-`EXTENSION REQUIRED`. A Developer ID-signed build can load only extensions
-signed with the same nonempty Team ID. Debug builds also
-accept explicitly approved, pinned ad-hoc development builds. The
+from this branch has no Team ID, so it cannot load optional extensions.
+Confirmed SACD media with no enabled extension shows `EXTENSION REQUIRED`.
+An enabled local ad-hoc development extension is rejected by Release as
+untrusted; it is not distributed. A Developer ID-signed build can load only
+extensions signed with the same nonempty Team ID. Debug builds also accept
+explicitly approved, pinned ad-hoc development builds. The
 [playback source ABI](docs/PLAYBACK_SOURCE_ABI.md) describes the contract. An
 SACD playback extension is being developed privately and is not distributed.
 
