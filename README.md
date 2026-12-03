@@ -21,7 +21,8 @@ concealment instead of noisy re-reads.
 is attached, so the display reads NO DRIVE. The meters stay dark while
 stopped.*
 
-**Status:** [Version 1.5.0 is released](https://github.com/ylau674/CD-player/releases/tag/v1.5.0).
+**Status:** [Version 1.5.1 is released](https://github.com/ylau674/CD-player/releases/tag/v1.5.1).
+It fixes an empty Settings window that 1.5.0 opened at launch.
 Versions through 1.4.1 were hardware-checked on one Mac with a Pioneer
 BDR-XS07U drive. Tested
 outputs include the built-in
@@ -291,8 +292,8 @@ runtime and an ad-hoc signature. It verifies the build, including that the app
 contains no other architecture and embeds its CD playback plug-in, and writes
 `build/packages/CDPlayer-<version>-macOS.zip`. Install by dragging
 `CDPlayer.app` from the ZIP into `/Applications`.
-The [1.5.0 release ZIP](https://github.com/ylau674/CD-player/releases/download/v1.5.0/CDPlayer-1.5.0-macOS.zip)
-and the previous [1.4.1 release ZIP](https://github.com/ylau674/CD-player/releases/download/v1.4.1/CDPlayer-1.4.1-macOS.zip)
+The [1.5.1 release ZIP](https://github.com/ylau674/CD-player/releases/download/v1.5.1/CDPlayer-1.5.1-macOS.zip)
+and the previous [1.5.0 release ZIP](https://github.com/ylau674/CD-player/releases/download/v1.5.0/CDPlayer-1.5.0-macOS.zip)
 are available on GitHub. Compare each SHA-256 with the digest on its release
 page; see [security](SECURITY.md).
 
