@@ -21,14 +21,16 @@ concealment instead of noisy re-reads.
 is attached, so the display reads NO DRIVE. The meters stay dark while
 stopped.*
 
-**Status:** Version 1.5.0 is prepared for release; publication is pending
-owner-approved live CD acceptance of the bundled provider. Versions through
-1.4.1 were hardware-checked on one Mac with a Pioneer BDR-XS07U drive. Tested
+**Status:** Version 1.5.0 has passed owner-approved live CD acceptance; PR
+review and publication are pending. Versions through 1.4.1 were
+hardware-checked on one Mac with a Pioneer BDR-XS07U drive. Tested
 outputs include the built-in
 speakers and wired headphones, beyerdynamic PRO X, Sony WALKMAN USB DAC,
 Pioneer N-50 over USB, Samsung HDMI, WH-1000XM3 Bluetooth and AirPlay to
 another Mac. DisplayPort and Thunderbolt playback have not been tested.
-The 1.5.0 provider path has offline verification only so far.
+Version 1.5.0 was live-checked with the Pioneer drive and MacBook Pro
+speakers; its bundled provider passed the offline test suite and live
+acceptance. See the [1.5.0 acceptance record](docs/DEVELOPMENT_LOG.md).
 See the [changelog](CHANGELOG.md), [audio-output validation record](docs/AUDIO_OUTPUT_ROADMAP.md),
 [audio-level validation record](docs/AUDIO_LEVELS_ROADMAP.md),
 [HDCD validation record](docs/HDCD_ROADMAP.md)
@@ -291,9 +293,9 @@ contains no other architecture and embeds its CD playback plug-in, and writes
 `CDPlayer.app` from the ZIP into `/Applications`.
 The last published [1.4.1 release ZIP](https://github.com/ylau674/CD-player/releases/download/v1.4.1/CDPlayer-1.4.1-macOS.zip)
 is also available on GitHub. Compare its SHA-256 with the digest on the
-release page; see [security](SECURITY.md). Do not distribute the 1.5.0
-candidate package until live CD acceptance is complete and the version is
-published.
+release page; see [security](SECURITY.md). Version 1.5.0 has passed live CD
+acceptance; do not distribute its candidate package until the pull request is
+merged and the version is published.
 
 The app is **not** Developer ID signed or notarized. If the ZIP reaches
 another Mac by download, AirDrop, Messages or e-mail, Gatekeeper blocks the

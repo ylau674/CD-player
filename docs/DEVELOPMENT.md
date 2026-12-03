@@ -593,7 +593,7 @@ subtasks in build order with explicit prerequisites. For each subtask:
 | Apple silicon only | Version 1.4.0: the app is built for `arm64` only, and the release script fails on any other architecture; Intel Macs keep 1.3.5. |
 | Liquid Glass only | Version 1.4.0: the dark green panel is removed and the app requires macOS 26 Tahoe; macOS 14 and 15 keep 1.3.5; the peak hold matches the power button's vibrant red. |
 | CPU optimization | Version 1.4.1: isolate the clock readout, reduce polling to 5 Hz and meter refresh to 10 Hz, cache repeated UI measurements, pace the producer with a wakeable wait, and streamline sector decoding. See the [CPU log](DEVELOPMENT_LOG.md#cpu-optimization-2026-11-13) for Release measurements and validation. |
-| Playback-source extensions | Version 1.5.0 candidate: CD playback uses the bundled provider; the extension manager and host-side SACD identification are available. The public ad-hoc Release cannot load optional extensions. With no enabled extension, confirmed SACD reports `EXTENSION REQUIRED`; an enabled local ad-hoc extension is rejected as untrusted. Offline verification is complete; live CD acceptance remains pending before publication. |
+| Playback-source extensions | Version 1.5.0: CD playback uses the bundled provider; the extension manager and host-side SACD identification are available. The public ad-hoc Release cannot load optional extensions. With no enabled extension, confirmed SACD reports `EXTENSION REQUIRED`; an enabled local ad-hoc extension is rejected as untrusted. Offline verification and owner-approved live CD acceptance passed; PR review and publication are pending. |
 
 The [development log](DEVELOPMENT_LOG.md) holds the full detail and evidence
 for every row.

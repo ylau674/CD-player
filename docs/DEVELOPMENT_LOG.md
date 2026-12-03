@@ -6936,5 +6936,27 @@ Validation:
   ZIP SHA-256 is
   `a69ceec225ce0134954480b89e822591cdeac630507d49002314c319b6232788`.
 
-No disc, drive or audio output was used. The packaged ZIP is the candidate for
-owner-performed live acceptance; live CD acceptance remains pending.
+## Version 1.5.0 live acceptance (2026-12-03)
+
+The owner tested the exact packaged ZIP above, extracted locally (not installed
+in `/Applications`), on a Pioneer BDR-XS07U with a pressed 4-track, 21:01 CD.
+The drive and media IDs were `4295658776` and `4295659892`. AudioCheck used
+MacBook Pro Speakers. All six segments passed: start (265,728 frames,
+`1cece0e77b05627a`), seek (222,208, `e47dc8c34042d869`), track boundary
+(178,688, `0d56b8bac996e2fd`), pause (222,720, `1aa34f032d624a18`), resume
+(220,672, `eeb7637fdb3b1720`) and end of disc (220,500,
+`f14d765d7e9e031f`). No segment had concealed sectors or output underruns.
+The output returned to 48 kHz and the drive speed to 4,233 kB/s.
+
+An earlier 10-track disc produced 18 and then 47 concealed sectors at
+end-of-disc, so it was not used for acceptance. No further reads were made
+from it; acceptance used the known-good pressed CD instead.
+
+The owner also confirmed the packaged app reports version 1.5.0 (12), starts
+playback without a provider error, and has functioning transport controls.
+During Pause the output remained at 44.1 kHz. A targeted retest confirmed
+48 kHz before Play and immediately after Stop; Eject and Quit also left the
+output at 48 kHz. No system volume or mute setting was changed.
+
+Offline tests, package verification and live acceptance are complete. PR
+review, merge, tag and publication remain pending.
