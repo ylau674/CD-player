@@ -3,7 +3,7 @@
 This is the host/provider boundary for modular playback. The current version is
 1.2 (`0x00010002`). The CD Audio provider is sealed into the app at
 `Contents/PlugIns`; the optional SACD provider is a separately installed
-`.cdplayerext` bundle (see [Packaging](#packaging)).
+`.cdplayerext` package (see [Packaging](#packaging)).
 
 ## Discovery and open
 
@@ -179,20 +179,32 @@ entry point or the entitlement, and verifies the signature with `--deep`.
 
 Optional extensions are installed under
 `~/Library/Application Support/CDPlayer/Extensions/`; they never modify the
-app bundle. A Finder-visible `.cdplayerext` package carries its manifest,
-executable and any notices its licence requires, and is signed as a whole.
-Before copying and before loading, the store strictly validates signatures.
-Release requires matching nonempty Team IDs. Debug can explicitly opt into
-ad-hoc packages when both host and package are ad-hoc signed, but
-installation must be approved and the package's code-directory hash pinned.
-Changed/re-signed packages require removal and fresh approval. Pins are
+app bundle. An extension is a bundle that carries its manifest, executable
+and any notices its licence requires, and is signed as a whole. It is
+distributed as a single `.cdplayerext` file: a compressed Apple Archive of the
+bundle's contents, made with `aa archive -d Bundle.cdplayerext -o
+Name.cdplayerext` after signing (and, for a notarized build, stapling). Entry
+paths start with `Contents/`; only directories and regular files are allowed,
+and the host applies modes 0755 or 0644 and no owners, flags or extended
+attributes. The archive is limited to 64 MiB, 256 MiB expanded, 1,024 entries
+and 1,024-byte paths. A bundle folder named `.cdplayerext` is also accepted
+for development. The store installs the bundle as
+`<identifier>.cdplayerext`. Before installing and before loading, the store
+strictly validates signatures. Release requires matching nonempty Team IDs.
+Debug can explicitly opt into ad-hoc packages when both host and package are
+ad-hoc signed, but installation must be approved and the package's
+code-directory hash pinned. Changed/re-signed installed packages are refused
+until another package is installed over them with fresh approval, or they are
+removed. Installing a package whose identifier is already installed replaces
+it after the user confirms the version change; an identifier that differs from
+an installed one only in letter case is refused. Pins are
 user-writable local development preferences; ad-hoc signing does not
 authenticate a publisher. The app retains
 `com.apple.security.cs.disable-library-validation` so a separately signed
 extension can load; the host-side checks are an explicit deviation from
 library validation, not an equivalent security boundary. For a Release
 host, `Tools/package-release.sh` accepts a `SIGNING_IDENTITY` with a Team ID.
-Installs, toggles and removal set a restart-required flag. The running
+Installs, replacements, toggles and removal set a restart-required flag. The running
 process will not load changed extensions, and a loaded library is never
 hot-unloaded.
 

@@ -116,13 +116,16 @@ system volume or mute for a CPU measurement.
 
 Optional playback extensions are separately built `.cdplayerext` packages
 that implement the [playback source contract](PLAYBACK_SOURCE_ABI.md). None
-is included in this repository; the SACD extension is developed privately.
+is included in this repository; the SACD extension is developed privately. A
+package is a single file, an Apple Archive of the signed bundle; a bundle
+folder with the same extension also installs.
 
 In the built Debug app, choose **CD Player > Manage Playback Extensions >
-Install**, select the package and, for an ad-hoc development build, choose
-**Install and Trust This Build**. Restart the app after installation. The app
-copies the package to `~/Library/Application Support/CDPlayer/Extensions/`,
-not into its app bundle. Until that relaunch, the manager shows the restart
+Install**, or drop the package onto that window. For an ad-hoc development
+build, choose **Install and Trust This Build**. Restart the app after
+installation. The app expands or copies the package to
+`~/Library/Application Support/CDPlayer/Extensions/`, not into its app
+bundle. Until that relaunch, the manager shows the restart
 notice, the extension is not loaded, and Play reports "Restart CD Player to
 apply extension changes." Enable/disable and removal also require restart;
 loaded code is never hot-unloaded. Do not launch playback or perform a live
@@ -132,8 +135,9 @@ The Debug-only exception requires valid ad-hoc signatures on both the app and
 extension. Approval pins the package's code-directory hash; changed or
 re-signed builds are rejected on listing, enabling and first load. Only the
 extension is pinned, so rebuilding the ad-hoc Debug app keeps the approval.
-To update the extension, remove the installed copy, install the new package,
-approve it and restart. Unsigned or modified signed content is still refused.
+To update the extension, install the new package over it: the window names the
+installed and new versions, and **Replace and Trust This Build** swaps it in.
+Then restart. Unsigned or modified signed content is still refused.
 Ad-hoc signing does not identify the publisher: approve only your own build or
 code you trust. Pins live in user preferences and are not a security boundary
 against an actor able to replace both preferences and installed files.

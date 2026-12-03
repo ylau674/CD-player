@@ -82,8 +82,9 @@ generation to registry metadata, then maps it to the contract's coarse media
 kind without reading sectors. DVD/Blu-ray metadata alone cannot identify an
 SACD. After explicit Play, `SACDDiscSession` performs a bounded Master TOC
 signature probe; an installed SACD extension validates the stereo-area TOC
-and owns the playback timeline. Extensions are installed per user as
-`.cdplayerext` bundles; a confirmed SACD without an enabled extension reports
+and owns the playback timeline. Extensions are installed per user from
+single-file `.cdplayerext` packages or bundle folders; a confirmed SACD
+without an enabled extension reports
 `EXTENSION REQUIRED`.
 
 ## CD playback plug-in
@@ -123,14 +124,31 @@ logged under the `PlugIns` category. The app keeps the hardened runtime but has
 (`App/CDPlayer.entitlements`). The CD provider is sealed into the app; the
 optional provider path uses a separate strict signature and trust check.
 
-`PlaybackExtensionStore` installs `.cdplayerext` bundles in the user's
-`~/Library/Application Support/CDPlayer/Extensions/` directory, validates the
-manifest, paths, notices, ABI and signature before copying and again before
-loading. The default trust policy requires the same nonempty Team ID. It stages installs before an atomic move,
-persists enablement and requires a restart after install, disable or removal.
-Loaded libraries remain mapped for the process lifetime; removal or disable
-never hot-unloads code. `PlaybackExtensionManager` supplies the open-panel,
-enable/disable and removal UI. Provider retrieval awaits the store's serial
+`PlaybackExtensionStore` installs extensions as bundles in the user's
+`~/Library/Application Support/CDPlayer/Extensions/` directory. A package is
+either a single `.cdplayerext` file, an Apple Archive of the signed bundle
+that `PlaybackExtensionArchive` expands into a hidden staging bundle, or a
+bundle folder, which is verified and then copied there. Expansion creates only
+directories and regular files under `Contents/`, with modes 0755 or 0644, and
+enforces size, entry and path limits; links, owners, flags and extended
+attributes are never applied. The staged bundle's manifest, paths, notices,
+ABI and signature are validated before it is moved into place, and again
+before loading. The default trust policy requires the same nonempty Team ID.
+`review(from:)` verifies a package and reports the installed package it would
+replace; `install(_:)` re-stages it, refuses it if its manifest or signature
+changed since the review, and swaps it with the installed bundle using
+`renamex_np(RENAME_SWAP)`. `install(from:)` never replaces. Identifiers and
+package names that match an installed package only when case is ignored are
+refused, because the Extensions folder is normally on a case-insensitive
+volume where they name the same path. The store
+persists enablement and requires a restart after install, replacement,
+disable or removal. Loaded libraries remain mapped for the process lifetime;
+replacement, removal or disable never hot-unloads code.
+`PlaybackExtensionManager` supplies the open panel, drag and drop, the
+confirmation for ad-hoc or replacing packages, and the enable/disable and
+removal UI. The app's `Info.plist` exports the
+`io.github.ylau674.cdplayer.playback-extension` type for the `cdplayerext`
+extension. Provider retrieval awaits the store's serial
 utility queue, so filesystem, signature and `dlopen` work do not block the main
 actor. A pending restart prevents the current process from loading a changed
 extension; Play then reports `PlaybackExtensionStoreError.restartRequired`

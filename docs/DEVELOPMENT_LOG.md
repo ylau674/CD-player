@@ -6997,3 +6997,91 @@ owner approval, the extracted package was launched once without Play. It
 reported version 1.5.1, and `CGWindowListCopyWindowInfo` showed one on-screen
 window, `CD Player` (426 × 156), the player panel. The app was then quit
 normally.
+
+## Version 1.6.0: single-file playback extensions (2026-12-04)
+
+A playback extension was a folder named `.cdplayerext`. Finder shows it as a
+folder, it cannot be attached or downloaded as one item, and updating needed
+Remove, Install and a restart, because installing an identifier that was
+already installed failed with a duplicate-identifier error. The owner chose a
+single file, in-place replacement, drag and drop, and continued support for
+folder packages. Opening a package by double-clicking was not wanted.
+
+A package file is an LZFSE-compressed Apple Archive of the signed bundle,
+written with `aa archive -d <bundle>`. `PlaybackExtensionArchive` expands it
+with the system `AppleArchive` framework, so no dependency is added. It opens
+the file with `O_NOFOLLOW` and requires a regular file of at most 64 MiB. It
+accepts at most 1,024 entries, 256 MiB of expanded data and 1,024-byte paths.
+Entries must be directories or regular files. Paths must lie under `Contents`
+and contain no empty, `.` or `..` component and no NUL. Each directory is
+opened with `openat(O_DIRECTORY|O_NOFOLLOW)`, and each file is created with
+`O_CREAT|O_EXCL|O_NOFOLLOW`, so the expansion cannot follow or overwrite a
+link. Files get mode 0755 when the archived mode has an execute bit and 0644
+otherwise; owners, flags, times, ACLs and extended attributes are not
+restored. Apple Archive's decoder itself rejects headers with `..` or a
+leading `/`, so those report "damaged" before the store's own path check
+runs; the check remains as defence in depth.
+
+The expanded bundle then goes through the existing manifest, path and
+signature verification. `review(from:)` verifies a file or folder and reports
+any installed copy it would replace. `install(_:)` re-verifies and refuses a
+package whose manifest or signature changed after its review. A replacement
+swaps the new bundle into place with `renamex_np(RENAME_SWAP)` and removes the
+old copy. It keeps the enabled state, pins the new development hash, and
+requires a restart, because a loaded library is never unloaded.
+`install(from:approvingAdHocDevelopment:)` still refuses an identifier that is
+already installed.
+
+A code review before release found that a package whose identifier differed
+from the installed one only in letter case, such as
+`io.github.ylau674.CDPlayer.SACD-Stereo`, was not treated as a replacement. On
+the case-insensitive volume its destination was the installed bundle, so the
+swap removed that bundle without the replacement dialog, and the enabled
+identifier no longer matched the manifest inside it. The store now compares
+package names and identifiers ignoring case. A match is replaceable only if it
+has exactly the reviewed identifier and name, or is a damaged package under
+exactly that name; anything else is refused as a duplicate. Install also
+refuses when the destination exists on disk and nothing was reviewed for
+replacement. A test installs the SACD fixture and offers a mixed-case
+identifier. Without the fix, review and `install(from:)` both returned
+normally and the installed 1.0.0 was replaced by the impostor's 9.0.0.
+
+The manager reviews every package. It installs directly only when the package
+is Team-ID signed and replaces nothing. Otherwise its dialog names the package,
+any installed version it replaces and the restart, and offers **Install and
+Trust This Build**, **Replace and Trust This Build** or **Replace**. The window
+accepts one dropped `.cdplayerext` file or folder. The Open panel accepts both
+and is titled Install. `Info.plist` exports
+`io.github.ylau674.cdplayer.playback-extension`, conforming to `public.data`,
+so the file shows as a document and folders stay folders. Offline tests cover
+archive installation, review-confirmed replacement, refusal after a change,
+identifiers differing only in case, unsafe entry types and paths, duplicates,
+entry and size limits, damaged and linked package files, and development
+approval of an archived build.
+
+Verification: the CDKit suite passed normally and with AddressSanitizer and
+ThreadSanitizer (534 CDKit and 29 AudioCheck tests each). `xcodegen generate`
+and the Debug build produced no warnings, and the 37 native UI tests passed.
+The private extension's package script wrote a 1,394,836-byte archive of an
+ad-hoc development build. Its expanded copy verified with the signed bundle's
+CDHash.
+
+The owner approved a Debug launch without Play, with their installed
+development extension and preferences backed up. Only the player panel opened.
+The Open panel listed the file as "CD Player Playback Extension" and greyed
+out unrelated files. Choosing it showed "It replaces the installed version
+1.0.5-performance.1. Restart CD Player to use the new version." After **Replace
+and Trust This Build** the list showed the new version and the restart notice.
+The installed bundle was a directory that passed `codesign --verify --deep
+--strict` with the package's CDHash. The pin moved to that hash, the extension
+stayed enabled, the restart flag was set, and no staging directory remained.
+The log read "Replaced extension io.github.ylau674.CDPlayer.sacd-stereo". An
+earlier folder package was then chosen in the panel. Its dialog offered to
+replace the installed 1.0.6 build with 1.0.5 and was cancelled, leaving the
+installed build unchanged. Dropping a file and the Release path for Team-ID
+packages were not tested live. The app was quit and the original extension and
+preferences restored. The live test ran before the case-insensitive fix, which
+changes only how a package with a case-colliding identifier is handled.
+
+`./Tools/package-release.sh` produced `CDPlayer-1.6.0-macOS.zip` with SHA-256
+`47d170ccc911f0028204a10750abedd4b10258e084570a51848df3ba7da2e27b`.
