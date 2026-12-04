@@ -154,15 +154,17 @@ actor. A pending restart prevents the current process from loading a changed
 extension; Play then reports `PlaybackExtensionStoreError.restartRequired`
 ("Restart CD Player to apply extension changes.").
 
-For local development, the Debug app explicitly opts into ad-hoc extensions.
-The store itself compiles this exception out of Release and defaults it off
-even in Debug. Both host and extension must have valid ad-hoc signatures with
-no Team ID. Installation requires explicit approval; the store compares the
+Since 1.7.0, both Release and Debug apps explicitly opt into locally signed
+extensions. The store defaults this policy off for other callers; its
+`allowAdHocDevelopmentExtensions` API name and existing approval preferences
+are retained for compatibility. Both host and extension must have valid
+ad-hoc signatures with no Team ID. Installation requires explicit per-build
+approval; the store compares the
 source and staged signatures and persists the approved code-directory hash.
 Listing, enabling and first loading reject an unapproved or re-signed build.
 Removing the package revokes its approval, including invalid packages.
 Ad-hoc signatures establish integrity, not publisher identity. These pins are
-user-writable development preferences, not protection against someone who can
+user-writable preferences, not protection against someone who can
 replace both the package and preferences.
 
 An extension written in Swift must not load a second copy of the host's
@@ -175,12 +177,18 @@ close.
 **Signing deviation:** the app retains
 `com.apple.security.cs.disable-library-validation` and enforces strict
 signature checks in the host, rather than keeping library validation enabled.
-Release extensions must match the host's nonempty Team ID; Debug has the
-approval-and-pin exception above. Neither host-side policy is equivalent to
+A Team-ID-signed host requires extensions with the same nonempty Team ID;
+an ad-hoc host has the approval-and-pin policy above in both configurations.
+Neither host-side policy is equivalent to
 kernel library validation, and validation followed by loading still has a
 check-to-load window. `AudioCheck` and the tests link the same C provider statically and
 reach it through `PlaybackPlugIns.linkedProvider`, so they cross the same C
 boundary.
+
+The `AudioCheck` executable has a thin `AudioCheckCommand` entry-point target
+and a separate, testable `AudioCheck` implementation target. Tests do not link
+the command's async main, avoiding a generated entry-point symbol collision
+in optimized binaries built by SwiftPM's native build system.
 
 `AudioCheck --capture-output-state` uses an isolated Core Audio property reader,
 not the playback engine or preferences adapter. Two matching reads are required

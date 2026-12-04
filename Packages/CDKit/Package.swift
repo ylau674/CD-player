@@ -7,7 +7,7 @@ let package = Package(
     products: [
         .library(name: "CDKit", targets: ["CDKit"]),
         .library(name: "PlaybackSourceABI", targets: ["PlaybackSourceABI"]),
-        .executable(name: "AudioCheck", targets: ["AudioCheck"]),
+        .executable(name: "AudioCheck", targets: ["AudioCheckCommand"]),
         .executable(name: "HDCDCheck", targets: ["HDCDCheck"]),
         .executable(name: "OpticalCheck", targets: ["OpticalCheck"])
     ],
@@ -31,7 +31,9 @@ let package = Package(
             dependencies: ["CDAudioCore", "PlaybackSourceABI"],
             linkerSettings: [.linkedFramework("Security")]
         ),
-        .executableTarget(name: "AudioCheck", dependencies: ["CDKit", "CDAudioCore", "CDAudioProvider"]),
+        // Keep the CLI entry point out of test binaries to avoid async-main symbol collisions.
+        .target(name: "AudioCheck", dependencies: ["CDKit", "CDAudioCore", "CDAudioProvider"]),
+        .executableTarget(name: "AudioCheckCommand", dependencies: ["AudioCheck"]),
         .executableTarget(name: "OpticalCheck", dependencies: ["CDKit"]),
         .target(
             name: "CDAudioCoreTestSupport",

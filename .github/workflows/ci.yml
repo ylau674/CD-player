@@ -29,3 +29,6 @@ jobs:
 
       - name: Test (no drive or audio hardware)
         run: swift test --package-path Packages/CDKit
+
+      - name: Test Release extension trust (no hardware)
+        run: swift test --package-path Packages/CDKit -c release --filter 'defaultExtensionPolicy|development|Development|approvedLocalPackage'

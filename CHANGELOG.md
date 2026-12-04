@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-04
+
+### Added
+
+- The public ad-hoc-signed Release app now accepts locally signed playback
+  extensions after **Install and Trust This Build**, without an Apple
+  Developer ID. Each approved code-directory hash is pinned; updates require
+  fresh approval and a restart. Existing explicit approvals are retained.
+  Unsigned, tampered and changed installed packages remain rejected, and
+  Team-ID-signed apps still require extensions from the same Team ID.
+- Release-configuration tests for local extension approval, pinning and
+  refusal, plus an opt-in offline check against a real package and host app.
+
+### Fixed
+
+- Optimized offline tests built with SwiftPM's native build system no longer
+  invoke AudioCheck's command-line entry point instead of the test runner.
+  The tool's testable implementation is now separate from its entry point;
+  command-line behaviour is unchanged.
+
 ## [1.6.0] - 2026-12-04
 
 ### Added
@@ -461,7 +481,8 @@ BDR-XS07U USB drive.
   - the full [behaviour specification and development log](docs/DEVELOPMENT_LOG.md).
 - A GitHub Actions workflow that runs the offline test suite on macOS.
 
-[Unreleased]: https://github.com/ylau674/CD-player/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/ylau674/CD-player/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/ylau674/CD-player/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/ylau674/CD-player/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/ylau674/CD-player/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/ylau674/CD-player/compare/v1.4.1...v1.5.0

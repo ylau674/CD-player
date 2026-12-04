@@ -44,14 +44,12 @@ changing build settings, edit `project.yml` and run `xcodegen generate` again.
 Files inside `Packages/CDKit` are picked up by Swift Package Manager
 automatically.
 
-There are no secrets or third-party packages to install, and Debug
-development needs no signing identity. Installing a Release playback
-extension requires a Team-ID-signed app, built with a valid signing identity
-in the keychain, and an extension signed with the same Team ID. The public
-ad-hoc-signed Release has no Team ID and cannot install or load any optional
-extension. A confirmed SACD with no enabled extension reports
-`EXTENSION REQUIRED`; an enabled local ad-hoc development extension is
-rejected as untrusted.
+There are no secrets or third-party packages to install. Since 1.7.0, both
+Release and Debug apps accept explicitly approved, hash-pinned local
+extensions without an Apple Developer ID, provided both app and package have
+valid ad-hoc signatures. An app built with a Team-ID signing identity still
+requires an extension signed with the same nonempty Team ID. A confirmed SACD
+with no enabled extension reports `EXTENSION REQUIRED`.
 The pinned BSD-licensed libhdcd C source is vendored in
 `Packages/CDKit/Sources/HDCD`, including its `LICENSE` and `AUTHORS`. The app
 is signed ad hoc (`CODE_SIGN_IDENTITY "-"`) by default.
@@ -120,9 +118,9 @@ is included in this repository; the SACD extension is developed privately. A
 package is a single file, an Apple Archive of the signed bundle; a bundle
 folder with the same extension also installs.
 
-In the built Debug app, choose **CD Player > Manage Playback Extensions >
-Install**, or drop the package onto that window. For an ad-hoc development
-build, choose **Install and Trust This Build**. Restart the app after
+In CD Player 1.7.0 or later (Release or Debug), choose **CD Player > Manage
+Playback Extensions > Install**, or drop the package onto that window. For an
+ad-hoc local build, choose **Install and Trust This Build**. Restart the app after
 installation. The app expands or copies the package to
 `~/Library/Application Support/CDPlayer/Extensions/`, not into its app
 bundle. Until that relaunch, the manager shows the restart
@@ -131,10 +129,10 @@ apply extension changes." Enable/disable and removal also require restart;
 loaded code is never hot-unloaded. Do not launch playback or perform a live
 check without owner approval.
 
-The Debug-only exception requires valid ad-hoc signatures on both the app and
+The local-build policy requires valid ad-hoc signatures on both the app and
 extension. Approval pins the package's code-directory hash; changed or
 re-signed builds are rejected on listing, enabling and first load. Only the
-extension is pinned, so rebuilding the ad-hoc Debug app keeps the approval.
+extension is pinned, so rebuilding or updating the ad-hoc app keeps the approval.
 To update the extension, install the new package over it: the window names the
 installed and new versions, and **Replace and Trust This Build** swaps it in.
 Then restart. Unsigned or modified signed content is still refused.
@@ -148,15 +146,27 @@ register duplicate Swift/Objective-C runtime classes. Do not add such a
 package to the app's Xcode project: Xcode can propagate its aliases to the
 host's package graph.
 
-Performance results must identify the configuration and actual compiler
-optimization flags for both the host and extension. An optimized Debug
-development build still uses the Debug trust policy; it is not signed
-Release certification.
+The public offline suite includes an optional real-package check. With a
+locally built SACD package and the packaged Release app, run:
 
-Release compiles out the development exception, even if an opt-in is
-requested; a Release extension must carry the app's nonempty Team ID. The app
+```sh
+CDPLAYER_TEST_LOCAL_EXTENSION_PACKAGE=/absolute/path/to/SACD.cdplayerext \
+CDPLAYER_TEST_LOCAL_EXTENSION_HOST="$PWD/build/DerivedData/Release/Build/Products/Release/CDPlayer.app" \
+swift test --package-path Packages/CDKit -c release \
+  --filter approvedLocalPackageInstallsAndLoadsWithoutHardware
+```
+
+It installs only in a temporary directory with isolated preferences, checks
+approval and restart gating, loads the provider at both supported PCM rates,
+and rejects tampered signed content. It never reads a drive or activates an
+audio output, and is skipped without the package variable. CI separately runs
+the fake-backed approval and refusal tests in Release as well as Debug.
+
+Performance results must identify the configuration and actual compiler
+optimization flags for both the host and extension. An ad-hoc Release
+build is not Developer ID-signed or notarized certification. The app
 retains `disable-library-validation`; the host-side signature, Team-ID and
-development-pin checks are not equivalent to keeping kernel library
+local-pin checks are not equivalent to keeping kernel library
 validation enabled.
 
 ## Hardware checks
@@ -597,7 +607,7 @@ subtasks in build order with explicit prerequisites. For each subtask:
 | Apple silicon only | Version 1.4.0: the app is built for `arm64` only, and the release script fails on any other architecture; Intel Macs keep 1.3.5. |
 | Liquid Glass only | Version 1.4.0: the dark green panel is removed and the app requires macOS 26 Tahoe; macOS 14 and 15 keep 1.3.5; the peak hold matches the power button's vibrant red. |
 | CPU optimization | Version 1.4.1: isolate the clock readout, reduce polling to 5 Hz and meter refresh to 10 Hz, cache repeated UI measurements, pace the producer with a wakeable wait, and streamline sector decoding. See the [CPU log](DEVELOPMENT_LOG.md#cpu-optimization-2026-11-13) for Release measurements and validation. |
-| Playback-source extensions | Version 1.5.0: CD playback uses the bundled provider; the extension manager and host-side SACD identification are available. The public ad-hoc Release cannot load optional extensions. With no enabled extension, confirmed SACD reports `EXTENSION REQUIRED`; an enabled local ad-hoc extension is rejected as untrusted. Offline verification and owner-approved live CD acceptance passed; published as the latest release. |
+| Playback-source extensions | CD playback uses the bundled provider; the extension manager and host-side SACD identification are available. Since 1.7.0, the public ad-hoc Release supports explicitly approved, hash-pinned local packages. With no enabled extension, confirmed SACD reports `EXTENSION REQUIRED`. Version 1.5.0 passed offline verification and owner-approved live CD acceptance. |
 
 The [development log](DEVELOPMENT_LOG.md) holds the full detail and evidence
 for every row.
@@ -683,8 +693,9 @@ identity and replacement generation. DVD/Blu-ray metadata does not identify an
 SACD. On explicit Play, the host now performs a bounded Master TOC signature
 probe; an optional extension owns stereo-area validation, the SACD timeline
 and its PCM source. M11.5 adds an optional extension manager and per-user
-package format. Release requires the same nonempty Team ID; Debug supports
-explicitly approved, pinned ad-hoc development packages. See the
+package format. Since 1.7.0, both Release and Debug apps support explicitly
+approved, pinned ad-hoc local packages; a Team-ID-signed app still requires
+the same nonempty Team ID. See the
 [playback-source contract](PLAYBACK_SOURCE_ABI.md) and
 [SACD roadmap](SACD_ROADMAP.md).
 

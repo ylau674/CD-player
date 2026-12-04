@@ -127,7 +127,7 @@ private struct ExtensionFixture {
     let store = fixture.store { _, _ in .adHoc(codeDirectoryHash: "approved-build") }
     await #expect(
         throws: PlaybackExtensionStoreError.untrusted(
-            "Ad-hoc extensions require an opted-in Debug build."
+            "This host has not enabled locally signed extensions."
         )
     ) {
         try await store.install(from: fixture.package, approvingAdHocDevelopment: true)
@@ -152,7 +152,6 @@ private struct ExtensionFixture {
     }
 }
 
-#if DEBUG
 @Test func developmentInstallNeedsApprovalAndRemembersTheExactBuild() async throws {
     let fixture = try ExtensionFixture()
     defer { fixture.remove() }
@@ -236,23 +235,59 @@ private struct ExtensionFixture {
     try await relaunched.markLaunchComplete()
     #expect(try await relaunched.installedExtensions().first?.error == nil)
 }
-#else
-@Test func releaseBuildCannotEnableAdHocExtensions() async throws {
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["CDPLAYER_TEST_LOCAL_EXTENSION_PACKAGE"] != nil))
+func approvedLocalPackageInstallsAndLoadsWithoutHardware() async throws {
     let fixture = try ExtensionFixture()
     defer { fixture.remove() }
-    let store = fixture.store(allowAdHocDevelopmentExtensions: true) { _, _ in
-        .adHoc(codeDirectoryHash: "approved-build")
-    }
-    #expect(!store.allowsAdHocDevelopmentExtensions)
-    await #expect(
-        throws: PlaybackExtensionStoreError.untrusted(
-            "Ad-hoc extensions require an opted-in Debug build."
+    let environment = ProcessInfo.processInfo.environment
+    let package = URL(fileURLWithPath: try #require(environment["CDPLAYER_TEST_LOCAL_EXTENSION_PACKAGE"]))
+    let host = URL(fileURLWithPath: try #require(environment["CDPLAYER_TEST_LOCAL_EXTENSION_HOST"]))
+    func store() -> PlaybackExtensionStore {
+        PlaybackExtensionStore(
+            hostBundleURL: host, directoryURL: fixture.root, defaults: fixture.defaults,
+            allowAdHocDevelopmentExtensions: true
         )
-    ) {
-        try await store.install(from: fixture.package, approvingAdHocDevelopment: true)
+    }
+    let installer = store()
+    #expect(!(try await installer.restartIsRequired()))
+    await #expect(throws: PlaybackExtensionStoreError.developmentApprovalRequired) {
+        try await installer.install(from: package)
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).isEmpty)
+    let review = try await installer.review(from: package)
+    #expect(review.requiresDevelopmentApproval)
+    #expect(review.requiresConfirmation)
+    let installed = try await installer.install(review)
+    #expect(installed.isEnabled)
+    #expect(try await installer.restartIsRequired())
+    await #expect(throws: PlaybackExtensionStoreError.restartRequired) {
+        try await installer.sacdProvider(outputRateHz: 88_200)
+    }
+
+    let relaunched = store()
+    try await relaunched.markLaunchComplete()
+    #expect(try await relaunched.installedExtensions().first?.error == nil)
+    for rate: UInt64 in [44_100, 88_200] {
+        let provider = try #require(try await relaunched.sacdProvider(outputRateHz: rate))
+        #expect(provider.identifier == installed.id)
+        let match = provider.match(
+            PlaybackMediaFacts(mediaID: UUID(), generation: 1, kind: .confirmedSACD, sectorCount: 123_456)
+        )
+        #expect(match.disposition == .supported)
+    }
+
+    let notice = try #require(review.manifest.notices.first)
+    try Data("tampered notice".utf8).write(to: installed.packageURL.appendingPathComponent(notice))
+    let rechecked = store()
+    #expect(try await rechecked.installedExtensions().first?.error != nil)
+    await #expect(throws: PlaybackExtensionStoreError.self) {
+        try await rechecked.setEnabled(true, for: installed.id)
+    }
+    await #expect(throws: PlaybackExtensionStoreError.self) {
+        try await rechecked.sacdProvider(outputRateHz: 88_200)
     }
 }
-#endif
 
 @Test func installsSignedPackageOutsideTheAppAndRequiresRestart() async throws {
     let fixture = try ExtensionFixture()

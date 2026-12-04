@@ -182,7 +182,7 @@ struct PlaybackExtensionsView: View {
                     .foregroundStyle(.secondary)
             }
             Text(manager.allowsAdHocDevelopmentExtensions
-                ? "Development mode: locally signed extensions require approval. No publisher identity is verified for ad-hoc builds."
+                ? "Locally signed extensions require approval. No publisher identity is verified for ad-hoc builds."
                 : "Extensions must be signed by the same developer team as CD Player.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -229,7 +229,7 @@ struct PlaybackExtensionsView: View {
 
     private static func title(for review: PlaybackExtensionInstallReview?) -> String {
         guard let review else { return "" }
-        if review.requiresDevelopmentApproval { return "Trust this local development extension?" }
+        if review.requiresDevelopmentApproval { return "Trust this locally signed extension?" }
         return "Replace \(review.manifest.displayName)?"
     }
 

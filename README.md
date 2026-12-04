@@ -21,10 +21,11 @@ concealment instead of noisy re-reads.
 is attached, so the display reads NO DRIVE. The meters stay dark while
 stopped.*
 
-**Status:** [Version 1.6.0 is released](https://github.com/ylau674/CD-player/releases/tag/v1.6.0).
-It installs playback extensions from a single `.cdplayerext` file and updates
-an installed extension in place. Version 1.5.1 fixed an empty Settings window
-that 1.5.0 opened at launch.
+**Status:** [Version 1.7.0 is released](https://github.com/ylau674/CD-player/releases/tag/v1.7.0).
+It lets the public Release app install locally signed playback extensions
+after explicit approval of each build, without an Apple Developer ID.
+Version 1.6.0 added single-file packages and in-place updates; version 1.5.1
+fixed an empty Settings window that 1.5.0 opened at launch.
 Versions through 1.4.1 were hardware-checked on one Mac with a Pioneer
 BDR-XS07U drive. Tested
 outputs include the built-in
@@ -46,13 +47,15 @@ You can also drop the file onto the Manage Playback Extensions window.
 
 Version 1.5.0 makes playback sources modular. CD audio plays through a plug-in
 bundled inside the app, and optional playback extensions can be installed per
-user from CD Player › Manage Playback Extensions. The ad-hoc Release build
-from this branch has no Team ID, so it cannot load optional extensions.
-Confirmed SACD media with no enabled extension shows `EXTENSION REQUIRED`.
-An enabled local ad-hoc development extension is rejected by Release as
-untrusted; it is not distributed. A Developer ID-signed build can load only
-extensions signed with the same nonempty Team ID. Debug builds also accept
-explicitly approved, pinned ad-hoc development builds. The
+user from CD Player › Manage Playback Extensions. Since 1.7.0, the public
+ad-hoc-signed Release and Debug apps both accept locally signed packages after
+**Install and Trust This Build**. Approval pins the exact package's
+code-directory hash; changing or re-signing it requires installation with
+fresh approval. Unsigned or tampered packages are refused. Ad-hoc signing
+does not identify the publisher: approve only your own build or code you
+trust, which will run with the app's permissions. A Developer ID-signed app
+still requires extensions signed with the same nonempty Team ID.
+Confirmed SACD media with no enabled extension shows `EXTENSION REQUIRED`. The
 [playback source ABI](docs/PLAYBACK_SOURCE_ABI.md) describes the contract. An
 SACD playback extension is being developed privately and is not distributed.
 
@@ -176,10 +179,11 @@ hardware results and the remaining limitations are in the
     shows `EXTENSION REQUIRED`. Install and manage extensions from CD Player ›
     Manage Playback Extensions: choose or drop a single `.cdplayerext` file,
     and install another version over it to replace it. Changes apply after restarting; extensions
-    must have a valid signature. Release requires the app's developer Team
-    ID; Debug also accepts explicitly approved, pinned ad-hoc development
-    builds. Track controls stay disabled until an extension validates the
-    stereo timeline. Candidate detection itself never reads disc sectors.
+    must have a valid signature. Both Release and Debug accept explicitly
+    approved, hash-pinned ad-hoc builds when the app is also ad-hoc signed;
+    a Team-ID-signed app requires the same Team ID. Track controls stay
+    disabled until an extension validates the stereo timeline. Candidate
+    detection itself never reads disc sectors.
 - **Ready to play on insertion.** The track table comes from the drive's
   registry metadata. Audio sectors are read only after you press Play.
 - **Slowest read speed.** Before CD audio reads, the app requests the drive's
@@ -300,7 +304,7 @@ runtime and an ad-hoc signature. It verifies the build, including that the app
 contains no other architecture and embeds its CD playback plug-in, and writes
 `build/packages/CDPlayer-<version>-macOS.zip`. Install by dragging
 `CDPlayer.app` from the ZIP into `/Applications`.
-The [1.6.0 release ZIP](https://github.com/ylau674/CD-player/releases/download/v1.6.0/CDPlayer-1.6.0-macOS.zip)
+The [1.7.0 release ZIP](https://github.com/ylau674/CD-player/releases/download/v1.7.0/CDPlayer-1.7.0-macOS.zip)
 and the previous [1.5.1 release ZIP](https://github.com/ylau674/CD-player/releases/download/v1.5.1/CDPlayer-1.5.1-macOS.zip)
 are available on GitHub. Compare each SHA-256 with the digest on its release
 page; see [security](SECURITY.md).
@@ -376,7 +380,8 @@ Packages/CDKit/         Swift package with all player logic (tested offline)
   Sources/CDKit/        Player model, disc session, read recovery, drive service, extension store
   Sources/PlaybackSourceABI/ Versioned C ABI between the player and playback sources
   Sources/CDAudioProvider/   CD audio source, bundled in the app as a plug-in
-  Sources/AudioCheck/   Hardware check tool: output inspection, silent disc pipeline, PCM capture
+  Sources/AudioCheck/   Testable hardware-check implementation: output inspection, silent disc pipeline, PCM capture
+  Sources/AudioCheckCommand/  AudioCheck executable entry point
   Sources/OpticalCheck/ Hardware check tool: drive listing, read check, eject
   Tests/CDKitTests/     Offline Swift Testing suite with fake drives and engines
 Tools/

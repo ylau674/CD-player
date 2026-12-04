@@ -54,7 +54,7 @@ public struct PlaybackExtensionRecord: Equatable, Identifiable, Sendable {
 }
 
 /// A verified package awaiting installation. Installing it requires the user's
-/// confirmation when it is an ad-hoc development build or replaces an installed
+/// confirmation when it is an ad-hoc local build or replaces an installed
 /// package.
 public struct PlaybackExtensionInstallReview: Equatable, Identifiable, Sendable {
     public let sourceURL: URL
@@ -92,8 +92,8 @@ public enum PlaybackExtensionStoreError: LocalizedError, Equatable, Sendable {
         case .duplicateIdentifier: "An extension with this identifier is already installed."
         case .missing: "The extension package could not be found."
         case .ioFailure: "The extension could not be installed or removed."
-        case .developmentApprovalRequired: "Approve this local development build before installing it."
-        case .developmentPackageChanged: "The development extension changed. Remove it and install it again."
+        case .developmentApprovalRequired: "Approve this locally signed build before installing it."
+        case .developmentPackageChanged: "The locally signed extension changed. Install and approve it again."
         case .restartRequired: "Restart CD Player to apply extension changes."
         }
     }
@@ -204,11 +204,7 @@ public final class PlaybackExtensionStore: @unchecked Sendable {
         self.defaults = defaults
         self.archiveLimits = archiveLimits
         self.signatureCheck = signatureCheck
-        #if DEBUG
         allowsAdHocDevelopmentExtensions = allowAdHocDevelopmentExtensions
-        #else
-        allowsAdHocDevelopmentExtensions = false
-        #endif
     }
 
     public static func defaultDirectoryURL(fileManager: FileManager = .default) -> URL {
@@ -663,10 +659,10 @@ public final class PlaybackExtensionStore: @unchecked Sendable {
         let signature = try signatureCheck(packageURL, hostBundleURL)
         if case .adHoc(let hash) = signature {
             guard allowsAdHocDevelopmentExtensions else {
-                throw PlaybackExtensionStoreError.untrusted("Ad-hoc extensions require an opted-in Debug build.")
+                throw PlaybackExtensionStoreError.untrusted("This host has not enabled locally signed extensions.")
             }
             guard !hash.isEmpty else {
-                throw PlaybackExtensionStoreError.untrusted("The development extension has no code-directory hash.")
+                throw PlaybackExtensionStoreError.untrusted("The locally signed extension has no code-directory hash.")
             }
             if requireDevelopmentApproval {
                 let approved = defaults.dictionary(forKey: Self.developmentHashesKey) as? [String: String] ?? [:]
