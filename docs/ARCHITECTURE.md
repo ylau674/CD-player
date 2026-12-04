@@ -185,6 +185,11 @@ check-to-load window. `AudioCheck` and the tests link the same C provider static
 reach it through `PlaybackPlugIns.linkedProvider`, so they cross the same C
 boundary.
 
+The `AudioCheck` executable has a thin `AudioCheckCommand` entry-point target
+and a separate, testable `AudioCheck` implementation target. Tests do not link
+the command's async main, avoiding a generated entry-point symbol collision
+in optimized binaries built by SwiftPM's native build system.
+
 `AudioCheck --capture-output-state` uses an isolated Core Audio property reader,
 not the playback engine or preferences adapter. Two matching reads are required
 before writing a versioned JSON snapshot. Its HAL and file I/O use a dedicated

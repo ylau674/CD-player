@@ -7136,5 +7136,27 @@ AppIntents tooling diagnostics, but the macOS builds and tests succeeded.
 `./Tools/package-release.sh` produced the ad-hoc-signed 1.7.0 (15) app with
 no Team ID. Its strict nested signature check passed. The ZIP
 `CDPlayer-1.7.0-macOS.zip` has SHA-256
-`456f6963d99ec7e7ca8bc44a99671d7ca3946ddac1c9d610173b5cb1259829ec`.
+`14161b71fb53c2179a73b5e2f0f4580718a5ba2d0d4132c5eb4c8d4bba726efb`.
 No live playback or Developer ID-signed validation was performed.
+
+The first CI attempt passed Debug but the new Release step invoked
+AudioCheck's usage handler instead of Swift Testing. The runner uses
+Xcode 26.6 / Swift 6.3.3 and SwiftPM's native build system; the local
+Xcode 27.2 / Swift 6.4.2 default uses Swift Build with separate test products.
+Selecting `--build-system native` reproduced the failure locally, including
+with XCTest disabled. Both the imported executable object and the generated
+test-runner object exported the same specialized `async_Main` thunk.
+`AudioCheck` is now a testable implementation target without `@main`, and the
+unchanged executable product uses a thin `AudioCheckCommand` entry-point
+target. Tests no longer link that entry point. No optimization or trust
+checks are disabled, and command-line behaviour is unchanged.
+
+After the separation, the native optimized full suite passed all 564 tests,
+including the real-package test, and all three default-build-system suites
+passed again. The standalone Release AudioCheck still rejected an invalid
+argument with its usage message and exit status 1, before touching hardware.
+The Release ZIP was rebuilt; the digest above is the final package.
+The final extracted ZIP also passed the native full suite's real-package
+check. A repeat UI run hit the existing menu-tracking test's `examined`
+assertion; without code changes its five-test suite passed in isolation,
+then all 37 UI tests passed on a full rerun.

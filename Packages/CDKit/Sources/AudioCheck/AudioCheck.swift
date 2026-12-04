@@ -13,12 +13,11 @@ enum CheckError: LocalizedError {
     }
 }
 
-@main
-struct AudioCheck {
+public struct AudioCheck {
     /// The checks verify the Red Book CD-DA path: 44.1 kHz, 16-bit stereo.
     private static let sourceFormat = AudioSourceFormat.compactDisc
     @MainActor
-    static func main() async {
+    public static func main() async {
         do {
             try await run()
         } catch {

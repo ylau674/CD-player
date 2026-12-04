@@ -380,7 +380,8 @@ Packages/CDKit/         Swift package with all player logic (tested offline)
   Sources/CDKit/        Player model, disc session, read recovery, drive service, extension store
   Sources/PlaybackSourceABI/ Versioned C ABI between the player and playback sources
   Sources/CDAudioProvider/   CD audio source, bundled in the app as a plug-in
-  Sources/AudioCheck/   Hardware check tool: output inspection, silent disc pipeline, PCM capture
+  Sources/AudioCheck/   Testable hardware-check implementation: output inspection, silent disc pipeline, PCM capture
+  Sources/AudioCheckCommand/  AudioCheck executable entry point
   Sources/OpticalCheck/ Hardware check tool: drive listing, read check, eject
   Tests/CDKitTests/     Offline Swift Testing suite with fake drives and engines
 Tools/

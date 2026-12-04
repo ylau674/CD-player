@@ -19,6 +19,13 @@ All notable changes to this project are documented here. The format follows
 - Release-configuration tests for local extension approval, pinning and
   refusal, plus an opt-in offline check against a real package and host app.
 
+### Fixed
+
+- Optimized offline tests built with SwiftPM's native build system no longer
+  invoke AudioCheck's command-line entry point instead of the test runner.
+  The tool's testable implementation is now separate from its entry point;
+  command-line behaviour is unchanged.
+
 ## [1.6.0] - 2026-12-04
 
 ### Added
