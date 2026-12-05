@@ -1413,11 +1413,11 @@ public final class PlayerModel: ObservableObject {
         if source == .opticalDrive && state == .playing {
             queueDiscSeek(to: target)
         } else {
-            await move(to: target, in: disc)
+            await move(to: target, in: disc, isTrackChange: false)
         }
     }
 
-    private func move(to frame: UInt64, in disc: Disc) async {
+    private func move(to frame: UInt64, in disc: Disc, isTrackChange: Bool = true) async {
         let wasSeeking = pendingSeek != nil
         cancelPendingSeek()
         discardSleepPosition()
@@ -1447,7 +1447,14 @@ public final class PlayerModel: ObservableObject {
             } else if state == .playing {
                 try Task.checkCancellation()
                 let decodeHDCD = isHDCDDecodingEnabled
-                let started = try await playbackEngine.start(at: frame, on: playingTarget, decodeHDCD: decodeHDCD)
+                let started: OutputInfo
+                if isTrackChange {
+                    started = try await playbackEngine.changeTrack(
+                        to: frame, on: playingTarget, decodeHDCD: decodeHDCD
+                    )
+                } else {
+                    started = try await playbackEngine.start(at: frame, on: playingTarget, decodeHDCD: decodeHDCD)
+                }
                 try Task.checkCancellation()
                 guard actionRevision == revision, !isShuttingDown else { return }
                 clearPlaybackQuality()

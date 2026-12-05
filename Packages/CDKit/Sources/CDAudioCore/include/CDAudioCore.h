@@ -175,6 +175,9 @@ size_t cd_ring_writable(const CDRingBuffer *ring);
    width, scaled by 65536 in a wide ring. Wide input must be signed 32-bit normalized PCM. */
 size_t cd_ring_write(CDRingBuffer *ring, const int16_t *stereo, size_t frames);
 size_t cd_ring_write_32(CDRingBuffer *ring, const int32_t *stereo, size_t frames);
+/* Shared Float32 channel-layout validation for rendering and transport cutoff. */
+bool cd_output_channel(AudioBufferList *output, uint32_t channel, float **samples,
+                       size_t *stride, size_t *localChannel, size_t *frameCount);
 CDRenderResult cd_ring_render(CDRingBuffer *ring, AudioBufferList *output,
                               bool checksumPCM, uint64_t initialChecksum);
 /* Renders stereo into the chosen zero-based output channels and leaves all others silent. */
@@ -435,6 +438,10 @@ typedef struct {
    Safe to call while playing, but not concurrently with prepare. */
 void cd_playback_memory(const CDPlayback *playback, CDPlaybackMemory *memory);
 void cd_playback_request_stop(CDPlayback *playback);
+/* Track changes only: cancel reading, then let each output channel end near its next zero crossing.
+   At most 25 ms of additional source PCM is emitted, without gain or interpolation. Start waits
+   at most 25 ms for the callback handoff; request_stop overrides this immediately. */
+void cd_playback_request_quiet_stop(CDPlayback *playback);
 bool cd_playback_read_cancelled(const CDPlayback *playback);
 /* The HAL callback and offline renderer share this allocation-free path. */
 void cd_playback_render(CDPlayback *playback, AudioBufferList *output);

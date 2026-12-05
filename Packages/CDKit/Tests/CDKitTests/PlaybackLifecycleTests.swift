@@ -6,7 +6,8 @@ import Testing
 
 private final class AudioDriverProbe: @unchecked Sendable {
     enum Call: Equatable {
-        case created, inspected, started(UInt64), enabled, stopRequested, pausing, stopping, stopped, destroyed
+        case created, inspected, started(UInt64), enabled, stopRequested, quietStopRequested
+        case pausing, stopping, stopped, destroyed
     }
 
     struct Entry {
@@ -114,6 +115,7 @@ private final class FakeAudioDriver: AudioPlaybackDriver, @unchecked Sendable {
 
     func enableOutput() { probe.record(.enabled) }
     func requestStop() { probe.record(.stopRequested) }
+    func requestQuietStop() { probe.record(.quietStopRequested) }
     func snapshot() -> PlaybackSnapshot { PlaybackSnapshot(currentFrame: frame) }
 
     func stop() throws -> PlaybackSnapshot {
@@ -326,19 +328,25 @@ private func expectCancelled(_ task: Task<OutputInfo, any Error>) async {
     }
 }
 
-@Test @MainActor func stopInvalidatesAnAudioStartBeforeItsBlockedWorkCompletes() async throws {
+@Test(arguments: [false, true])
+@MainActor func stopInvalidatesAnAudioStartBeforeItsBlockedWorkCompletes(trackChange: Bool) async throws {
     let gate = TestGate()
     defer { gate.release() }
     let probe = AudioDriverProbe()
     let engine = CoreAudioPlaybackEngine { FakeAudioDriver(probe: probe, startGate: gate) }
-    let starting = Task { try await engine.start(at: 0) }
+    _ = try await engine.inspectOutput(on: .builtIn, format: .compactDisc)
+    let starting = Task {
+        try await trackChange
+            ? engine.changeTrack(to: 0, on: .builtIn, decodeHDCD: true) : engine.start(at: 0)
+    }
     try await waitUntil { gate.hasEntered }
+    let previousStopRequests = probe.calls.filter { $0 == .stopRequested }.count
     var stopped = false
     let stopping = Task {
         _ = try await engine.stop()
         stopped = true
     }
-    try await waitUntil { probe.calls.contains(.stopRequested) }
+    try await waitUntil { probe.calls.filter { $0 == .stopRequested }.count > previousStopRequests }
     #expect(!probe.outputEnabled)
     #expect(!stopped)
     #expect(!probe.calls.contains(.enabled))
@@ -347,7 +355,9 @@ private func expectCancelled(_ task: Task<OutputInfo, any Error>) async {
     try await stopping.value
     #expect(stopped)
     #expect(!probe.calls.contains(.enabled))
-    #expect(probe.entries.filter { $0.call != .stopRequested }.allSatisfy { !$0.onMainThread })
+    #expect(probe.entries.filter {
+        $0.call != .stopRequested && $0.call != .quietStopRequested
+    }.allSatisfy { !$0.onMainThread })
 }
 
 @Test @MainActor func cancellationDiscardsAnUnpublishedAudioHandleBeforeStopReturns() async throws {
@@ -374,19 +384,45 @@ private func expectCancelled(_ task: Task<OutputInfo, any Error>) async {
     #expect(!probe.calls.contains(.started(0)))
 }
 
-@Test @MainActor func audioTaskCancellationMutesAndCleansUpALateStart() async throws {
+@Test(arguments: [false, true])
+@MainActor func audioTaskCancellationMutesAndCleansUpALateStart(trackChange: Bool) async throws {
     let gate = TestGate()
     defer { gate.release() }
     let probe = AudioDriverProbe()
     let engine = CoreAudioPlaybackEngine { FakeAudioDriver(probe: probe, startGate: gate) }
-    let starting = Task { try await engine.start(at: 0) }
+    _ = try await engine.inspectOutput(on: .builtIn, format: .compactDisc)
+    let starting = Task {
+        try await trackChange
+            ? engine.changeTrack(to: 0, on: .builtIn, decodeHDCD: true) : engine.start(at: 0)
+    }
     try await waitUntil { gate.hasEntered }
+    let previousStopRequests = probe.calls.filter { $0 == .stopRequested }.count
     starting.cancel()
-    try await waitUntil { probe.calls.contains(.stopRequested) }
+    try await waitUntil { probe.calls.filter { $0 == .stopRequested }.count > previousStopRequests }
     gate.release()
     await expectCancelled(starting)
     #expect(probe.calls.contains(.stopped))
     #expect(!probe.calls.contains(.enabled))
+}
+
+@Test @MainActor func onlyPlayingTrackButtonsRequestAQuietCutoff() async throws {
+    let probe = AudioDriverProbe()
+    let engine = CoreAudioPlaybackEngine { FakeAudioDriver(probe: probe) }
+    let model = PlayerModel.offline(engine: engine, automaticallyMonitor: false)
+    await model.togglePlayback()
+    await model.nextTrack()
+    await model.previousTrack()
+    #expect(probe.calls.filter { $0 == .quietStopRequested }.count == 2)
+    #expect(probe.calls.filter {
+        if case .started = $0 { return true }
+        return false
+    } == [.started(0), .started(Disc.demo.tracks[1].startFrame), .started(0)])
+    await model.scan(.forward)
+    #expect(probe.calls.filter { $0 == .quietStopRequested }.count == 2)
+    let immediateStops = probe.calls.filter { $0 == .stopRequested }.count
+    try await model.shutdown()
+    #expect(probe.calls.filter { $0 == .stopRequested }.count > immediateStops)
+    #expect(!probe.outputEnabled)
 }
 
 @Test @MainActor func aNewStartCannotPlaySamplesFromASupersededStart() async throws {

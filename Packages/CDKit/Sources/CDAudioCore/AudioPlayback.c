@@ -15,6 +15,7 @@
 
 #define PRODUCER_CHUNK 4096u
 #define WATCH_COUNT 9u
+#define QUIET_STOP_NANOSECONDS 25000000u
 
 _Static_assert(sizeof(int) == sizeof(int32_t), "libhdcd requires 32-bit int samples");
 
@@ -36,6 +37,13 @@ struct CDPlayback {
     pthread_t producer;
     bool producerStarted;
     _Atomic bool outputEnabled;
+    _Atomic uint64_t quietStopDeadlineNanos;
+    _Atomic bool quietStopCompleted;
+    /* Callback-owned until the callback is detached for prepare. */
+    float lastOutputSamples[CD_PCM_CHANNELS];
+    bool quietStopChannels[CD_PCM_CHANNELS];
+    size_t quietStopFramesRemaining;
+    bool quietStopReached;
     _Atomic bool buffering;
     _Atomic uint64_t bufferingEpoch;
     _Atomic uint64_t producedFrames;
@@ -1699,26 +1707,77 @@ int cd_playback_set_pcm_checksum_enabled(CDPlayback *p, bool enabled, CDError *e
     return CD_OK;
 }
 
+static void render_silence(CDPlayback *p, AudioBufferList *output)
+{
+    zero_output(output);
+    memset(p->lastOutputSamples, 0, sizeof(p->lastOutputSamples));
+    if (atomic_load_explicit(&p->quietStopDeadlineNanos, memory_order_acquire) != 0)
+        atomic_store_explicit(&p->quietStopCompleted, true, memory_order_release);
+}
+
+static bool apply_quiet_cutoff(CDPlayback *p, AudioBufferList *output,
+                                uint32_t leftChannel, uint32_t rightChannel)
+{
+    float *samples[CD_PCM_CHANNELS] = {NULL, NULL};
+    size_t stride[CD_PCM_CHANNELS] = {0, 0}, offset[CD_PCM_CHANNELS] = {0, 0}, frames = 0;
+    if (!cd_output_channel(output, leftChannel, &samples[0], &stride[0], &offset[0], &frames) ||
+        !cd_output_channel(output, rightChannel, &samples[1], &stride[1], &offset[1], &frames))
+        return false;
+    if (frames == 0) return true;
+    if (atomic_load_explicit(&p->quietStopDeadlineNanos, memory_order_acquire) == 0) {
+        for (size_t channel = 0; channel < CD_PCM_CHANNELS; ++channel)
+            p->lastOutputSamples[channel] = samples[channel][(frames - 1) * stride[channel] + offset[channel]];
+        return true;
+    }
+    for (size_t frame = 0; frame < frames; ++frame) {
+        for (size_t channel = 0; channel < CD_PCM_CHANNELS; ++channel) {
+            float *sample = &samples[channel][frame * stride[channel] + offset[channel]];
+            if (p->quietStopChannels[channel] || p->quietStopFramesRemaining == 0) {
+                *sample = 0;
+                p->quietStopChannels[channel] = true;
+            } else {
+                float previous = p->lastOutputSamples[channel];
+                float current = *sample;
+                if (previous == 0 || current == 0 || (previous < 0) != (current < 0)) {
+                    p->quietStopChannels[channel] = true;
+                    /* Keep the nearer original sample; never synthesize a crossing or scale PCM. */
+                    if (fabsf(previous) <= fabsf(current)) *sample = 0;
+                }
+            }
+            p->lastOutputSamples[channel] = *sample;
+        }
+        if (p->quietStopFramesRemaining > 0) --p->quietStopFramesRemaining;
+    }
+    p->quietStopReached = p->quietStopFramesRemaining == 0 ||
+        (p->quietStopChannels[0] && p->quietStopChannels[1]);
+    return true;
+}
+
 void cd_playback_render(CDPlayback *p, AudioBufferList *output)
 {
     if (!atomic_load_explicit(&p->outputEnabled, memory_order_acquire) ||
         atomic_load_explicit(&p->readTimedOut, memory_order_acquire) ||
         atomic_load_explicit(&p->producerFailed, memory_order_acquire) ||
         atomic_load_explicit(&p->configurationChanged, memory_order_acquire)) {
-        zero_output(output);
+        render_silence(p, output);
+        return;
+    }
+    if (p->quietStopReached) {
+        /* A following silent callback hands off the crossing buffer before the worker detaches I/O. */
+        render_silence(p, output);
         return;
     }
     uint64_t before = atomic_load_explicit(&p->renderedFrames, memory_order_relaxed);
     uint64_t remaining = p->totalFrames - p->startFrame - before;
     if (remaining == 0) {
-        zero_output(output);
+        render_silence(p, output);
         return;
     }
     /* The lead-in overlaps start-up buffering and leaves the source, clock and counters untouched. */
     uint64_t leadIn = atomic_load_explicit(&p->leadInRemaining, memory_order_relaxed);
     size_t leadInBlock = leadIn > 0 ? output_frames(output) : 0;
     if (leadInBlock > 0) {
-        zero_output(output);
+        render_silence(p, output);
         atomic_store_explicit(&p->leadInRemaining, leadIn > leadInBlock ? leadIn - leadInBlock : 0,
                               memory_order_relaxed);
         if (atomic_load_explicit(&p->buffering, memory_order_acquire) &&
@@ -1728,7 +1787,7 @@ void cd_playback_render(CDPlayback *p, AudioBufferList *output)
     }
     if (atomic_load_explicit(&p->buffering, memory_order_acquire)) {
         if (cd_ring_available(p->ring) < buffer_target(p, remaining)) {
-            zero_output(output);
+            render_silence(p, output);
             return;
         }
         atomic_store_explicit(&p->buffering, false, memory_order_release);
@@ -1738,22 +1797,29 @@ void cd_playback_render(CDPlayback *p, AudioBufferList *output)
     UInt32 outputChannels = 0;
     for (UInt32 i = 0; i < output->mNumberBuffers; ++i)
         outputChannels += output->mBuffers[i].mNumberChannels;
-    CDRenderResult result = p->channelMapped && outputChannels > CD_PCM_CHANNELS
-        ? cd_ring_render_mapped(p->ring, output, checksumPCM, checksum,
-                                p->preferredLeftChannel, p->preferredRightChannel)
-        : cd_ring_render(p->ring, output, checksumPCM, checksum);
+    bool mapped = p->channelMapped && outputChannels > CD_PCM_CHANNELS;
+    uint32_t leftChannel = mapped ? p->preferredLeftChannel : 0;
+    uint32_t rightChannel = mapped ? p->preferredRightChannel : 1;
+    CDRenderResult result = cd_ring_render_mapped(
+        p->ring, output, checksumPCM, checksum, leftChannel, rightChannel
+    );
     if (!result.validLayout) {
         atomic_store_explicit(&p->invalidOutput, true, memory_order_release);
+        return;
+    }
+    if (p->silentOutput) zero_output(output);
+    if (!apply_quiet_cutoff(p, output, leftChannel, rightChannel)) {
+        atomic_store_explicit(&p->invalidOutput, true, memory_order_release);
+        render_silence(p, output);
         return;
     }
     if (!atomic_load_explicit(&p->outputEnabled, memory_order_acquire) ||
         atomic_load_explicit(&p->readTimedOut, memory_order_acquire) ||
         atomic_load_explicit(&p->producerFailed, memory_order_acquire) ||
         atomic_load_explicit(&p->configurationChanged, memory_order_acquire)) {
-        zero_output(output);
+        render_silence(p, output);
         return;
     }
-    if (p->silentOutput) zero_output(output);
     if (checksumPCM && result.consumedFrames > 0) {
         atomic_store_explicit(&p->pcmChecksum, result.pcmChecksum, memory_order_release);
     }
@@ -1796,14 +1862,33 @@ void cd_playback_enable_output(CDPlayback *p)
     atomic_store_explicit(&p->outputEnabled, true, memory_order_release);
 }
 
-void cd_playback_request_stop(CDPlayback *p)
+static void request_producer_stop(CDPlayback *p)
 {
-    atomic_store_explicit(&p->outputEnabled, false, memory_order_release);
     /* Set under the lock, so a producer between its stop check and its wait cannot miss the signal. */
     pthread_mutex_lock(&p->producerWaitLock);
     atomic_store_explicit(&p->producerStop, true, memory_order_release);
     pthread_cond_broadcast(&p->producerWake);
     pthread_mutex_unlock(&p->producerWaitLock);
+}
+
+void cd_playback_request_stop(CDPlayback *p)
+{
+    atomic_store_explicit(&p->outputEnabled, false, memory_order_release);
+    request_producer_stop(p);
+}
+
+void cd_playback_request_quiet_stop(CDPlayback *p)
+{
+    if (!atomic_load_explicit(&p->outputEnabled, memory_order_acquire)) {
+        cd_playback_request_stop(p);
+        return;
+    }
+    uint64_t expected = 0;
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + QUIET_STOP_NANOSECONDS;
+    atomic_compare_exchange_strong_explicit(
+        &p->quietStopDeadlineNanos, &expected, deadline, memory_order_release, memory_order_relaxed
+    );
+    request_producer_stop(p);
 }
 
 bool cd_playback_read_cancelled(const CDPlayback *p)
@@ -2206,6 +2291,8 @@ CDPlayback *cd_playback_create_source_with_levels(CDPCMSource source, size_t buf
         hdcd_logger_detach(p->hdcd);
     }
     atomic_init(&p->outputEnabled, false);
+    atomic_init(&p->quietStopDeadlineNanos, 0);
+    atomic_init(&p->quietStopCompleted, false);
     atomic_init(&p->levelRun, 0);
     atomic_init(&p->buffering, true);
     atomic_init(&p->bufferingEpoch, 0);
@@ -2229,7 +2316,8 @@ CDPlayback *cd_playback_create_source_with_levels(CDPCMSource source, size_t buf
     atomic_init(&p->leadInRemaining, 0);
     if (!atomic_is_lock_free(&p->pcmChecksum) || !atomic_is_lock_free(&p->levelRun) ||
         !atomic_is_lock_free(&p->hdcdStatus) || !atomic_is_lock_free(&p->hdcdDecoded) ||
-        !atomic_is_lock_free(&p->hdcdDecodeFrame) || !atomic_is_lock_free(&p->physicalOutputBits)) {
+        !atomic_is_lock_free(&p->hdcdDecodeFrame) || !atomic_is_lock_free(&p->physicalOutputBits) ||
+        !atomic_is_lock_free(&p->quietStopDeadlineNanos) || !atomic_is_lock_free(&p->quietStopCompleted)) {
         release_hdcd_storage(p);
         cd_ring_destroy(p->ring);
         free(p);
@@ -2483,6 +2571,12 @@ int cd_playback_prepare(CDPlayback *p, uint64_t startFrame, CDError *error)
     p->startFrame = startFrame;
     atomic_store_explicit(&p->levelRun, levelRun, memory_order_release);
     atomic_store_explicit(&p->outputEnabled, false, memory_order_release);
+    atomic_store_explicit(&p->quietStopDeadlineNanos, 0, memory_order_release);
+    atomic_store_explicit(&p->quietStopCompleted, false, memory_order_release);
+    memset(p->lastOutputSamples, 0, sizeof(p->lastOutputSamples));
+    memset(p->quietStopChannels, 0, sizeof(p->quietStopChannels));
+    p->quietStopFramesRemaining = (size_t)(p->source.format.sampleRate * 25.0 / 1000.0);
+    p->quietStopReached = false;
     atomic_store_explicit(&p->buffering, true, memory_order_release);
     atomic_store_explicit(&p->bufferingEpoch, 0, memory_order_relaxed);
     atomic_store_explicit(&p->producedFrames, 0, memory_order_relaxed);
@@ -2610,6 +2704,22 @@ static int start_converter(CDPlayback *p, CDError *error)
     return CD_OK;
 }
 
+static int wait_for_quiet_stop(CDPlayback *p, CDError *error)
+{
+    uint64_t deadline = atomic_load_explicit(&p->quietStopDeadlineNanos, memory_order_acquire);
+    if (deadline == 0 || (!p->ioProc && !p->converter)) return CD_OK;
+    while (atomic_load_explicit(&p->outputEnabled, memory_order_acquire) &&
+           !atomic_load_explicit(&p->quietStopCompleted, memory_order_acquire)) {
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (now >= deadline) break;
+        uint64_t remaining = deadline - now;
+        struct timespec delay = {0, (long)(remaining < 1000000u ? remaining : 1000000u)};
+        if (nanosleep(&delay, NULL) != 0 && errno != EINTR)
+            return fail(error, CD_CORE_AUDIO_ERROR, errno, "Cannot wait for the track-change cutoff");
+    }
+    return CD_OK;
+}
+
 int cd_playback_start(CDPlayback *p, uint64_t startFrame, CDOutputTarget target, const char *uid, bool decodeHDCD,
                       CDDeviceInfo *info, CDError *error)
 {
@@ -2620,7 +2730,9 @@ int cd_playback_start(CDPlayback *p, uint64_t startFrame, CDOutputTarget target,
         return fail(error, CD_INVALID_ARGUMENT, 0, "Unknown audio output target");
     if (target == CD_TARGET_DEVICE && (!uid || !uid[0] || strlen(uid) >= sizeof(p->targetUID)))
         return fail(error, CD_INVALID_ARGUMENT, 0, "A valid wired output UID is required");
-    int result = stop_workers(p, error);
+    int result = wait_for_quiet_stop(p, error);
+    if (result != CD_OK) return failed_start(p, result, error);
+    result = stop_workers(p, error);
     if (result != CD_OK) return failed_start(p, result, error);
     p->hdcdDecodeEnabled = decodeHDCD;
     /* Moving to another target releases the kept output first, restoring a rate playback changed. */
