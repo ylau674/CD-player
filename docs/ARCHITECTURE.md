@@ -287,6 +287,18 @@ formats. It is used only for approved crash-recovery tests.
    covers every undecoded or no-effect sample (at most 16). libhdcd's
    gain-adjusted results can carry more, so they are rounded to Float32's 24
    bits, an error far below one 20-bit step.
+   Short Previous/Next clicks while playing request a quiet cutoff before
+   restarting. The callback tracks each channel's last output sample, finds
+   its next zero/sign crossing and keeps the nearer original sample before
+   emitting silence. It adds no fade, gain or interpolation. The source-frame
+   budget is `floor(sampleRate * 25 / 1000)`; a following silent callback
+   acknowledges the crossing buffer's handoff. The audio worker waits only
+   until that acknowledgement or the request's original 25 ms monotonic
+   deadline, then performs the existing teardown and exact-frame restart.
+   Repeated requests do not extend the deadline. If no crossing is found
+   before the limit, the cutoff is forced. This is a best-effort transport
+   boundary, not a guarantee of inaudible switching. Source checksums still
+   describe consumed source PCM, before transport silence is applied.
 6. **Meter.** `CoreAudioLevelSource` reads the current run's atomic table
    directly, without entering the audio worker. `PlayerModel` samples the
    slots at the latency-adjusted display position and applies the meter's
@@ -386,14 +398,16 @@ The project uses the Swift 6 language mode with strict concurrency.
 | `io.github.ylau674.CDPlayer.disc-session` | A `DiscSession` actor with a custom serial executor (`DispatchSerialQueue`). Every drive `ioctl` runs here, never on the main or cooperative threads. |
 | `io.github.ylau674.CDPlayer.audio-worker` | Blocking Core Audio setup, status, stop, worker joins and handle destruction. The last engine reference is released here too. |
 | Producer pthread (C) | Blocking PCM reads into the ring. It can be cancelled through `cd_playback_read_cancelled`. |
-| HAL IOProc or AUHAL render callback (C) | Real-time rendering only. An atomic output gate mutes it immediately on stop. |
+| HAL IOProc or AUHAL render callback (C) | Real-time rendering only, including the bounded track-change cutoff. An atomic output gate still mutes it immediately on hard stop. |
 | `io.github.ylau674.CDPlayer.output-rate`, `io.github.ylau674.CDPlayer.output-changes` | Output-rate changes and Core Audio property listeners. |
 | `io.github.ylau674.CDPlayer.system-power` | IOKit system power notifications (`IORegisterForSystemPower`). |
 
 Rules that keep this safe:
 
 - No blocking call on the main actor or the cooperative pool.
-- Stop always mutes first, then waits for workers.
+- Stop, pause, cancellation and errors mute first, then wait for workers.
+  Playing track changes alone allow the bounded quiet cutoff; its wait runs
+  on the audio worker, never in the callback or on the main actor.
 - Superseded or cancelled starts cannot re-enable output.
 - Rapid seeks are coalesced: the restart happens 300 ms after the last seek.
 

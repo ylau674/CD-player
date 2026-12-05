@@ -84,6 +84,12 @@ inside the disc, so only playing through the last track ends the disc.
 VoiceOver offers the 10-second skips as actions on these two
 buttons, and the Playback menu keeps Back/Forward 10 Seconds.
 
+Short track clicks while playing let each outgoing channel end near a zero
+crossing, within a 25 ms source-audio budget, before the existing exact-frame
+restart. Retained PCM is unchanged. Held scans, Stop, pause and cancellation
+keep their immediate cutoff; see the
+[quiet-cutoff follow-up](#bounded-quiet-cutoff-for-playing-track-changes-2026-12-05).
+
 The selected optical drive's name appears inside the display above the status
 line, using the same 10-point monospaced font. With more than one optical drive
 attached, a small drive icon to the left of the name switches drives; a lone
@@ -7160,3 +7166,85 @@ The final extracted ZIP also passed the native full suite's real-package
 check. A repeat UI run hit the existing menu-tracking test's `examined`
 assertion; without code changes its five-test suite passed in isolation,
 then all 37 UI tests passed on a full rerun.
+
+## Bounded quiet cutoff for playing track changes (2026-12-05)
+
+The owner reports a brief pop immediately when short Previous/Next clicks
+cut off already-playing music, before the destination resumes. Offline
+rendering reproduced an abrupt nonzero-PCM-to-silence transition without
+underruns. The owner approved a bounded near-zero cutoff, but not fades,
+gain changes, installation or a new live playback run.
+
+`PlayerModel.move` now uses `PlaybackEngine.changeTrack` for playing track
+buttons. Ordinary starts and scans keep their existing path. The Core Audio
+worker requests a quiet stop: producer cancellation is immediate, but
+committed output can finish at each stereo channel's next zero/sign
+crossing. The C callback retains the nearer original sample, then emits
+zeros for that channel; it does not synthesize samples or scale PCM.
+
+The additional source-frame budget is `floor(sampleRate * 25 / 1000)`:
+1,102 frames at 44.1 kHz and 2,205 at 88.2 kHz. A subsequent silent callback
+acknowledges the crossing buffer's handoff before teardown. The audio worker
+waits for that acknowledgement or the original 25 ms monotonic deadline;
+repeated requests do not extend it. Without a running output callback there
+is no wait. The existing restart retains the configured output when possible
+and starts the destination at its exact requested frame. Stop, pause,
+shutdown, task cancellation and errors still mute immediately. Held scans
+are deliberately unchanged.
+
+The callback adds no allocation, lock, logging, I/O or Swift call. Its
+per-channel state is callback-owned and resets only with callbacks detached;
+the request and completion flags are lock-free atomics. A non-EINTR sleep
+error on the worker is surfaced rather than silently ignored. This is a
+best-effort mitigation: absent a crossing or callback handoff before the
+limit, the cutoff can still be abrupt. It does not promise to remove pops
+from every signal, destination start or output device.
+
+Focused offline tests verify unchanged sample prefixes and zero suffixes
+for 16-bit CD at 44.1 kHz and 24-bit PCM at 44.1/88.2 kHz, interleaved and
+planar layouts, and seven-frame callbacks that exercise cross-buffer state. They
+also check near-zero cutoff amplitude, exact forward/backward restart PCM,
+the no-crossing budget, repeated requests, producer cancellation, immediate
+Stop override and transport routing. Existing blocked-start cancellation
+tests now cover both ordinary starts and track changes.
+
+Verification in the host worktree:
+
+- `swift test --package-path Packages/CDKit` passed: 538 CDKit tests and
+  29 AudioCheck tests.
+- `swift test --sanitize=address --no-parallel --package-path Packages/CDKit`
+  passed with the same counts.
+- `swift test --sanitize=thread --no-parallel --package-path Packages/CDKit`
+  passed with the same counts.
+- Each run skipped the existing optional real-package approval test because
+  its opt-in environment was not supplied.
+- `xcodegen generate` and
+  `xcodebuild -project CDPlayer.xcodeproj -scheme CDPlayer -configuration Debug -derivedDataPath build build`
+  passed. Xcode emitted its existing CoreDevice/CoreSimulator tooling
+  diagnostics; the macOS build succeeded.
+- `codesign --verify --deep --strict --verbose=2 build/Build/Products/Debug/CDPlayer.app`
+  passed, including the bundled CD Audio provider.
+
+During offline validation no app was installed or launched, no disc or audio
+output was opened, and system volume/mute were not changed. At that stage,
+listening acceptance remained pending separate owner approval; offline PCM
+evidence alone did not close the reported audible pop.
+
+### Owner short-click listening check (2026-12-06)
+
+The owner separately approved quitting the installed player and opening the
+built Debug candidate without replacing the installed app. The candidate
+opened ready for Play; the owner then performed playback and the short
+Previous/Next listening check and reported **"No pop heard"**.
+
+The selected output was MacBook Pro Speakers. Read-only inspection of the
+candidate's recent playback log showed four buffering completions, each
+with zero underrun frames, followed by:
+
+`2026-12-06 00:04:58.710 Df CDPlayer[36918:1d96fd7] [io.github.ylau674.CDPlayer:Player] Playback stopped at 162.77 s: 0 underrun frames; 0 concealed sectors; 657916 read-ahead frames.`
+
+Afterwards the candidate remained open and stopped, showing the 16-track
+SACD total. No system volume/mute change or installation was performed.
+This is owner-reported listening acceptance for short track clicks on this
+setup, not an analog measurement or a guarantee for all signals and outputs.
+Held scans were not changed or accepted by this check.

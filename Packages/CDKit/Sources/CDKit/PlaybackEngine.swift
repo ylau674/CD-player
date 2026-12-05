@@ -136,6 +136,8 @@ public protocol PlaybackEngine: Sendable {
     func start(at frame: UInt64, on target: OutputTarget) async throws -> OutputInfo
     /// Starts with the HDCD preference selected for this Play, track start or seek.
     func start(at frame: UInt64, on target: OutputTarget, decodeHDCD: Bool) async throws -> OutputInfo
+    /// Ends outgoing audio near a zero crossing, within 25 ms, before starting the exact track position.
+    func changeTrack(to frame: UInt64, on target: OutputTarget, decodeHDCD: Bool) async throws -> OutputInfo
     func snapshot() async throws -> PlaybackSnapshot
     /// Stops rendering and reading while keeping the configured output for resume.
     func pause() async throws -> PlaybackSnapshot
@@ -150,6 +152,9 @@ public extension PlaybackEngine {
     func start(at frame: UInt64) async throws -> OutputInfo { try await start(at: frame, on: .builtIn) }
     func start(at frame: UInt64, on target: OutputTarget, decodeHDCD: Bool) async throws -> OutputInfo {
         try await start(at: frame, on: target)
+    }
+    func changeTrack(to frame: UInt64, on target: OutputTarget, decodeHDCD: Bool) async throws -> OutputInfo {
+        try await start(at: frame, on: target, decodeHDCD: decodeHDCD)
     }
     func pause() async throws -> PlaybackSnapshot { try await stop() }
     func stopBeforeSleep() async throws -> PlaybackSnapshot { try await stop() }

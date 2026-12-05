@@ -40,6 +40,15 @@ See the [changelog](CHANGELOG.md), [audio-output validation record](docs/AUDIO_O
 [HDCD validation record](docs/HDCD_ROADMAP.md)
 and [known limitations](#known-limitations).
 
+**Unreleased:** short Previous/Next clicks during playback now let each
+outgoing channel end near its next zero crossing, allowing at most 25 ms of
+additional source audio. Retained samples are unchanged, with no fade or gain,
+and the destination starts at the exact requested frame. Stop, pause and
+held scans retain their existing behavior. The offline checks pass, and the
+owner reported no pop in the candidate's short-click listening check.
+The bounded fallback cannot guarantee a pop-free transition for every signal
+or output.
+
 Version 1.6.0 installs a playback extension from a single `.cdplayerext` file,
 and installing another version over an installed extension replaces it after
 confirmation.

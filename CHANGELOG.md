@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Short Previous/Next clicks while playing use a bounded, per-channel
+  near-zero cutoff instead of immediately muting outgoing music. At most
+  25 ms of additional source PCM is retained, without fades, gain or
+  interpolation; the destination frame is unchanged. Stop, pause, held scans,
+  cancellation and errors keep their immediate cutoff. Offline PCM and
+  lifecycle tests pass; the owner reported no pop in the candidate's short
+  Previous/Next listening check. If no crossing is found before the limit,
+  the cutoff is forced and can still produce a pop.
+
 ## [1.7.0] - 2026-12-04
 
 ### Added

@@ -151,8 +151,8 @@ void cd_pcm16_to_float32(const int16_t *input, float *output, size_t sampleCount
     for (size_t i = 0; i < sampleCount; ++i) output[i] = input[i] * (1.0f / 32768.0f);
 }
 
-static bool output_channel(AudioBufferList *output, UInt32 channel, float **samples,
-                           size_t *stride, size_t *localChannel, size_t *frameCount)
+bool cd_output_channel(AudioBufferList *output, uint32_t channel, float **samples,
+                       size_t *stride, size_t *localChannel, size_t *frameCount)
 {
     UInt32 first = 0;
     for (UInt32 i = 0; i < output->mNumberBuffers; ++i) {
@@ -187,8 +187,8 @@ CDRenderResult cd_ring_render_mapped(CDRingBuffer *ring, AudioBufferList *output
     float *left = NULL, *right = NULL;
     size_t leftStride = 0, rightStride = 0, leftOffset = 0, rightOffset = 0, frames = 0;
     if (leftChannel == rightChannel ||
-        !output_channel(output, leftChannel, &left, &leftStride, &leftOffset, &frames) ||
-        !output_channel(output, rightChannel, &right, &rightStride, &rightOffset, &frames)) {
+        !cd_output_channel(output, leftChannel, &left, &leftStride, &leftOffset, &frames) ||
+        !cd_output_channel(output, rightChannel, &right, &rightStride, &rightOffset, &frames)) {
         return result;
     }
     result.validLayout = true;

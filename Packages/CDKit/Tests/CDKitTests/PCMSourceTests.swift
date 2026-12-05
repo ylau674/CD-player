@@ -1,4 +1,5 @@
 import CDAudioCore
+import CoreAudio
 import Dispatch
 import Foundation
 import Testing
@@ -134,9 +135,18 @@ final class TestPCMSource: PCMSource {
 }
 
 private struct TestPCM24Source: PCMSource {
-    let format = AudioSourceFormat(sampleRate: 88_200, bitsPerChannel: 24, channels: 2)
+    let format: AudioSourceFormat
     let frameCount: UInt64
     let body: @Sendable (UInt64, Int) -> [Int32]
+
+    init(
+        format: AudioSourceFormat = .sacdPCM(sampleRate: 88_200),
+        frameCount: UInt64, body: @escaping @Sendable (UInt64, Int) -> [Int32]
+    ) {
+        self.format = format
+        self.frameCount = frameCount
+        self.body = body
+    }
 
     func read24(at frame: UInt64, maxFrames: Int, context: PCMReadContext) throws -> PCM24ReadResult {
         PCM24ReadResult(samples: body(frame, maxFrames))
@@ -472,6 +482,122 @@ private struct PCMTestError: LocalizedError {
     }
     #expect(samples == expected)
     #expect(try playbackSnapshot(playback.pointer).currentFrame == source.frameCount)
+    _ = try await playback.stop()
+}
+
+private func cutoffTone(at frame: UInt64, count: Int, format: AudioSourceFormat) -> [Int32] {
+    let scale = format.bitsPerChannel == 16 ? 32_768.0 : 8_388_608.0
+    return (0..<count).flatMap { offset in
+        let phase = Double(frame + UInt64(offset)) * 2 * Double.pi * 997 / Double(format.sampleRate)
+        return [phase, phase + 0.6].map { Int32((sin($0) * 0.5 * scale).rounded()) }
+    }
+}
+
+private func renderCutoffPlayback(_ playback: OpaquePointer, frames: Int, planar: Bool) -> [Float] {
+    guard planar else { return renderPlayback(playback, frames: frames) }
+    var samples = [Float](repeating: .nan, count: frames * 2)
+    let buffers = AudioBufferList.allocate(maximumBuffers: 2)
+    defer { free(buffers.unsafeMutablePointer) }
+    buffers.unsafeMutablePointer.pointee.mNumberBuffers = 2
+    samples.withUnsafeMutableBufferPointer { samples in
+        for channel in 0..<2 {
+            buffers[channel] = AudioBuffer(
+                mNumberChannels: 1, mDataByteSize: UInt32(frames * MemoryLayout<Float>.stride),
+                mData: samples.baseAddress!.advanced(by: channel * frames)
+            )
+        }
+        cd_playback_render(playback, buffers.unsafeMutablePointer)
+    }
+    return (0..<frames).flatMap { [samples[$0], samples[frames + $0]] }
+}
+
+@Test(arguments: [
+    AudioSourceFormat.compactDisc,
+    AudioSourceFormat.sacdPCM(sampleRate: 44_100),
+    AudioSourceFormat.sacdPCM(sampleRate: 88_200)
+], [false, true])
+@MainActor func quietTrackChangesCutNearZeroWithoutChangingPlayedSamples(
+    format: AudioSourceFormat, planar: Bool
+) async throws {
+    let source: any PCMSource
+    if format.bitsPerChannel == 16 {
+        source = TestPCMSource(frameCount: 20_000) { frame, count in
+            cutoffTone(at: frame, count: count, format: format).map { Int16($0) }
+        }
+    } else {
+        source = TestPCM24Source(format: format, frameCount: 20_000) { frame, count in
+            cutoffTone(at: frame, count: count, format: format)
+        }
+    }
+    let scale: Float = format.bitsPerChannel == 16 ? 32_768 : 8_388_608
+    let playback = try OfflinePCMPlayback(source: source, bufferFrames: 4_096)
+    try playback.prepare()
+    try await waitUntil { try playbackSnapshot(playback.pointer).bufferedFrames == 4_096 }
+    cd_playback_enable_output(playback.pointer)
+    let before = renderCutoffPlayback(playback.pointer, frames: 256, planar: planar)
+    #expect(before == cutoffTone(at: 0, count: 256, format: format).map { Float($0) / scale })
+
+    cd_playback_request_quiet_stop(playback.pointer)
+    var tail: [Float] = []
+    for _ in 0..<16 {
+        tail.append(contentsOf: renderCutoffPlayback(playback.pointer, frames: 7, planar: planar))
+    }
+    let expected = cutoffTone(at: 256, count: tail.count / 2, format: format).map { Float($0) / scale }
+    for channel in 0..<2 {
+        let channelTail = stride(from: channel, to: tail.count, by: 2).map { tail[$0] }
+        let channelExpected = stride(from: channel, to: expected.count, by: 2).map { expected[$0] }
+        let cutoff = try #require(channelTail.firstIndex(of: 0))
+        #expect(cutoff > 0)
+        #expect(Array(channelTail.prefix(cutoff)) == Array(channelExpected.prefix(cutoff)))
+        #expect(channelTail.dropFirst(cutoff).allSatisfy { $0 == 0 })
+        let last = cutoff > 0 ? channelTail[cutoff - 1] : before[before.count - 2 + channel]
+        let bound = Float(0.5 * sin(Double.pi * 997 / Double(format.sampleRate))) + 2 / scale
+        #expect(abs(last) <= bound, "The cutoff must use the nearer original sample at the crossing.")
+    }
+    #expect(try playbackSnapshot(playback.pointer).underrunFrames == 0)
+    _ = try await playback.stop()
+
+    for target: UInt64 in [10_000, 2_000] {
+        try playback.prepare(at: target)
+        try await waitUntil { try playbackSnapshot(playback.pointer).bufferedFrames == 4_096 }
+        cd_playback_enable_output(playback.pointer)
+        let restarted = renderCutoffPlayback(playback.pointer, frames: 128, planar: planar)
+        #expect(restarted == cutoffTone(at: target, count: 128, format: format).map { Float($0) / scale })
+        #expect(try playbackSnapshot(playback.pointer).currentFrame == target + 128)
+        _ = try await playback.stop()
+    }
+}
+
+@Test(arguments: [UInt64(44_100), 88_200])
+@MainActor func quietTrackChangeHasABoundedCutoffAndImmediateStopOverride(rate: UInt64) async throws {
+    let source = TestPCM24Source(format: .sacdPCM(sampleRate: rate), frameCount: 20_000) { _, count in
+        (0..<count).flatMap { _ in [Int32(4_194_304), -2_097_152] }
+    }
+    let playback = try OfflinePCMPlayback(source: source, bufferFrames: 4_096)
+    try playback.prepare()
+    try await waitUntil { try playbackSnapshot(playback.pointer).bufferedFrames == 4_096 }
+    cd_playback_enable_output(playback.pointer)
+    _ = renderPlayback(playback.pointer, frames: 128)
+    cd_playback_request_quiet_stop(playback.pointer)
+    #expect(cd_playback_read_cancelled(playback.pointer))
+    let budget = Int(rate * 25 / 1_000)
+    var tail = renderPlayback(playback.pointer, frames: budget / 2)
+    cd_playback_request_quiet_stop(playback.pointer)
+    tail.append(contentsOf: renderPlayback(playback.pointer, frames: budget - budget / 2 + 31))
+    #expect(Array(tail.prefix(budget * 2)) == (0..<budget).flatMap { _ in [Float(0.5), -0.25] })
+    #expect(tail.dropFirst(budget * 2).allSatisfy { $0 == 0 })
+    #expect(renderPlayback(playback.pointer, frames: 128).allSatisfy { $0 == 0 })
+    #expect(try playbackSnapshot(playback.pointer).underrunFrames == 0)
+    _ = try await playback.stop()
+
+    try playback.prepare()
+    try await waitUntil { try playbackSnapshot(playback.pointer).bufferedFrames == 4_096 }
+    cd_playback_enable_output(playback.pointer)
+    _ = renderPlayback(playback.pointer, frames: 128)
+    cd_playback_request_quiet_stop(playback.pointer)
+    cd_playback_request_stop(playback.pointer)
+    #expect(renderPlayback(playback.pointer, frames: 128).allSatisfy { $0 == 0 })
+    #expect(try playbackSnapshot(playback.pointer).currentFrame == 128)
     _ = try await playback.stop()
 }
 

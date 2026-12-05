@@ -39,13 +39,14 @@ func decodeCString<T>(_ value: T) -> String {
     }
 }
 
-/// Only `requestStop` may run concurrently; every other call belongs to the audio worker queue.
+/// Only the stop requests may run concurrently; every other call belongs to the audio worker queue.
 protocol AudioPlaybackDriver: AnyObject, Sendable {
     func inspectOutput(on target: OutputTarget, format: AudioSourceFormat) throws -> OutputInfo
     func start(at frame: UInt64, on target: OutputTarget) throws -> OutputInfo
     func start(at frame: UInt64, on target: OutputTarget, decodeHDCD: Bool) throws -> OutputInfo
     func enableOutput()
     func requestStop()
+    func requestQuietStop()
     func snapshot() throws -> PlaybackSnapshot
     func pause() throws -> PlaybackSnapshot
     func stop() throws -> PlaybackSnapshot
@@ -53,6 +54,7 @@ protocol AudioPlaybackDriver: AnyObject, Sendable {
 }
 
 extension AudioPlaybackDriver {
+    func requestQuietStop() { requestStop() }
     func start(at frame: UInt64, on target: OutputTarget, decodeHDCD: Bool) throws -> OutputInfo {
         try start(at: frame, on: target)
     }
@@ -154,6 +156,7 @@ private final class AudioHandle: AudioPlaybackDriver, @unchecked Sendable {
     func enableOutput() { cd_playback_enable_output(pointer) }
 
     func requestStop() { cd_playback_request_stop(pointer) }
+    func requestQuietStop() { cd_playback_request_quiet_stop(pointer) }
 
     func snapshot() throws -> PlaybackSnapshot {
         var snapshot = CDPlaybackSnapshot()
@@ -251,6 +254,10 @@ public final class CoreAudioPlaybackEngine: PlaybackEngine, Sendable {
         try await worker.start(at: frame, on: target, decodeHDCD: decodeHDCD)
     }
 
+    public func changeTrack(to frame: UInt64, on target: OutputTarget, decodeHDCD: Bool) async throws -> OutputInfo {
+        try await worker.start(at: frame, on: target, decodeHDCD: decodeHDCD, quietCutoff: true)
+    }
+
     public func snapshot() async throws -> PlaybackSnapshot {
         try await worker.snapshot()
     }
@@ -315,14 +322,20 @@ private final class AudioPlaybackWorker: @unchecked Sendable {
         }
     }
 
-    func start(at frame: UInt64, on target: OutputTarget, decodeHDCD: Bool) async throws -> OutputInfo {
+    func start(
+        at frame: UInt64, on target: OutputTarget, decodeHDCD: Bool, quietCutoff: Bool = false
+    ) async throws -> OutputInfo {
         let request = StartRequest()
         return try await withTaskCancellationHandler {
             try await perform(preparing: {
                 guard !request.cancelled else { throw CancellationError() }
                 self.currentStart?.cancelled = true
                 self.currentStart = request
-                self.driver?.requestStop()
+                if quietCutoff {
+                    self.driver?.requestQuietStop()
+                } else {
+                    self.driver?.requestStop()
+                }
             }) {
                 try self.start(request, at: frame, on: target, decodeHDCD: decodeHDCD)
             }
